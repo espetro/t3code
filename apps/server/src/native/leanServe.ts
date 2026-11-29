@@ -49,6 +49,22 @@ interface WrittenEvent {
 }
 
 const subscriptions: Array<Subscription> = [];
+const nativeTickets = new Map<string, number>();
+const fallbackTickets = new Set<string>();
+
+const issueNativeTicket = (): string => {
+  const ticket = NodeCrypto.randomBytes(24).toString("base64url");
+  nativeTickets.set(ticket, Date.now() + 60_000);
+  return ticket;
+};
+
+const hasNativeTicket = (ticket: string): boolean => {
+  const expiresAt = nativeTickets.get(ticket);
+  if (expiresAt === undefined) return false;
+  if (expiresAt > Date.now()) return true;
+  nativeTickets.delete(ticket);
+  return false;
+};
 
 const sqlitePath = (baseDir: string) => NodePath.join(baseDir, "userdata", "statev2.sqlite");
 
@@ -343,7 +359,12 @@ const syntheticTurnEvents = (threadId: string, messageId: string) => {
   ];
 };
 
-const closeForFallback = (socket: NodeNet.Socket, options: NativeRuntimeOptions) => {
+const closeForFallback = (
+  socket: NodeNet.Socket,
+  options: NativeRuntimeOptions,
+  ticket: string,
+) => {
+  fallbackTickets.add(ticket);
   void ensureFallback(options).then(
     () => socket.end(),
     () => socket.destroy(),
@@ -353,11 +374,12 @@ const closeForFallback = (socket: NodeNet.Socket, options: NativeRuntimeOptions)
 const handleDispatch = (
   socket: NodeNet.Socket,
   options: NativeRuntimeOptions,
+  ticket: string,
   requestId: unknown,
   payload: Record<string, unknown>,
 ) => {
   if (payload.type !== "message.dispatch") {
-    closeForFallback(socket, options);
+    closeForFallback(socket, options, ticket);
     return;
   }
   try {
@@ -384,6 +406,7 @@ const handleDispatch = (
 const handleRpcMessage = (
   socket: NodeNet.Socket,
   options: NativeRuntimeOptions,
+  ticket: string,
   message: unknown,
 ) => {
   if (typeof message !== "object" || message === null) return;
@@ -405,13 +428,18 @@ const handleRpcMessage = (
     return;
   }
   if (method === DISPATCH_COMMAND) {
-    handleDispatch(socket, options, requestId, payload);
+    handleDispatch(socket, options, ticket, requestId, payload);
     return;
   }
-  closeForFallback(socket, options);
+  closeForFallback(socket, options, ticket);
 };
 
-const attachWebSocket = (socket: NodeNet.Socket, options: NativeRuntimeOptions, head: Buffer) => {
+const attachWebSocket = (
+  socket: NodeNet.Socket,
+  options: NativeRuntimeOptions,
+  ticket: string,
+  head: Buffer,
+) => {
   let buffer = head.length === 0 ? Buffer.alloc(0) : Buffer.from(head);
   socket.on("data", (chunk: Buffer) => {
     buffer = Buffer.concat([buffer, chunk]);
@@ -457,7 +485,7 @@ const attachWebSocket = (socket: NodeNet.Socket, options: NativeRuntimeOptions, 
         continue;
       }
       const messages = Array.isArray(decoded) ? decoded : [decoded];
-      for (const item of messages) handleRpcMessage(socket, options, item);
+      for (const item of messages) handleRpcMessage(socket, options, ticket, item);
     }
   });
   socket.once("close", () => removeSocketSubscriptions(socket));
@@ -556,10 +584,6 @@ export const listenLean = (options: {
         return;
       }
     }
-    if (fallbackActive()) {
-      proxyWhenReady(request, response, runtimeOptions);
-      return;
-    }
     if (request.method === "POST" && url.pathname === "/api/auth/websocket-ticket") {
       const token = bearerToken(
         typeof request.headers.authorization === "string"
@@ -570,7 +594,7 @@ export const listenLean = (options: {
         sendHttp(response, 401, "unauthorized", "text/plain; charset=utf-8");
         return;
       }
-      sendHttp(response, 200, JSON.stringify({ ticket: token }), "application/json");
+      sendHttp(response, 200, JSON.stringify({ ticket: issueNativeTicket() }), "application/json");
       return;
     }
     proxyWhenReady(request, response, runtimeOptions);
@@ -582,7 +606,9 @@ export const listenLean = (options: {
       const url = new URL(request.url ?? "/ws", "http://127.0.0.1");
       const ticket = url.searchParams.get("wsTicket") ?? "";
       const key = request.headers["sec-websocket-key"];
-      if (fallbackActive()) {
+      const useFallback =
+        fallbackTickets.has(ticket) || (fallbackActive() && !hasNativeTicket(ticket));
+      if (useFallback) {
         void ensureFallback(runtimeOptions).then(
           (fallback) => proxyWebSocketUpgrade({ request, socket, head, fallback }),
           () => socket.destroy(),
@@ -593,7 +619,7 @@ export const listenLean = (options: {
         url.pathname !== "/ws" ||
         typeof key !== "string" ||
         key.length === 0 ||
-        !hasNativeSession(options.baseDir, ticket)
+        !hasNativeTicket(ticket)
       ) {
         socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
         socket.destroy();
@@ -609,7 +635,7 @@ export const listenLean = (options: {
           `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
       );
       socket.setNoDelay(true);
-      attachWebSocket(socket, runtimeOptions, head);
+      attachWebSocket(socket, runtimeOptions, ticket, head);
     },
   );
   return server;
