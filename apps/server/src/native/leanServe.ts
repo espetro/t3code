@@ -489,9 +489,14 @@ const readNativeShellState = (baseDir: string): NativeShellState => {
   return empty;
 };
 
+const nativeProjectionJsonCache: Record<string, string | undefined> = {};
+
 const writeNativeShellState = (baseDir: string, state: NativeShellState) => {
   nativeShellStateCache[baseDir] = state;
   nativeShellPendingWrites[baseDir] = state;
+  for (const key of Object.keys(nativeProjectionJsonCache)) {
+    delete nativeProjectionJsonCache[key];
+  }
   const existing = nativeShellWriteTimers[baseDir];
   if (existing !== undefined) clearTimeout(existing);
   nativeShellWriteTimers[baseDir] = setTimeout(() => {
@@ -1073,9 +1078,7 @@ const sendHttp = (
   response.end(body);
 };
 
-const sendWsText = (socket: NodeNet.Socket, text: string) => {
-  const payload = Buffer.from(text);
-  const length = payload.length;
+const wsTextHeader = (length: number): Buffer => {
   let header: Buffer;
   if (length < 126) {
     header = Buffer.alloc(2);
@@ -1093,7 +1096,25 @@ const sendWsText = (socket: NodeNet.Socket, text: string) => {
     header.writeUInt32BE(0, 2);
     header.writeUInt32BE(length, 6);
   }
-  socket.write(Buffer.concat([header, payload]));
+  return header;
+};
+
+const sendWsText = (socket: NodeNet.Socket, text: string) => {
+  const payload = Buffer.from(text);
+  socket.write(Buffer.concat([wsTextHeader(payload.length), payload]));
+};
+
+const sendWsTextParts = (socket: NodeNet.Socket, parts: ReadonlyArray<string>) => {
+  const buffers = parts.map((part) => Buffer.from(part));
+  let length = 0;
+  for (let index = 0; index < buffers.length; index += 1) {
+    length += buffers[index]?.length ?? 0;
+  }
+  socket.write(wsTextHeader(length));
+  for (let index = 0; index < buffers.length; index += 1) {
+    const buffer = buffers[index];
+    if (buffer !== undefined) socket.write(buffer);
+  }
 };
 
 const sendRpc = (socket: NodeNet.Socket, message: unknown) => {
@@ -1191,12 +1212,19 @@ const handleSubscribe = (
     return;
   }
   if (payload.afterSequence === undefined || afterSequence < state.sequence) {
-    sendChunk(socket, requestId, [
-      {
-        kind: "snapshot",
-        snapshotSequence: state.sequence,
-        projection: nativeThreadProjection(record),
-      },
+    // Snapshot projections are immutable for a given state sequence; every mutation goes
+    // through writeNativeShellState, which clears this cache. Serializing once and framing
+    // the cached JSON in parts keeps multi-client fanout from re-walking the object graph.
+    const cacheKey = `${baseDir}:${threadId}`;
+    let projectionJson = nativeProjectionJsonCache[cacheKey];
+    if (projectionJson === undefined) {
+      projectionJson = JSON.stringify(nativeThreadProjection(record));
+      nativeProjectionJsonCache[cacheKey] = projectionJson;
+    }
+    sendWsTextParts(socket, [
+      `{"_tag":"Chunk","requestId":${JSON.stringify(requestId)},"values":[{"kind":"snapshot","snapshotSequence":${String(state.sequence)},"projection":`,
+      projectionJson,
+      "]}",
     ]);
   } else {
     const rows = record.events.filter((row) => row.sequence > afterSequence);
