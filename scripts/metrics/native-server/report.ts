@@ -24,10 +24,14 @@ export const Measured = Schema.Struct({
   replay: CaseSample,
   liveTurn: CaseSample,
   reconnect: CaseSample,
+  /** Concurrent cold subscribers replaying the same thread. Not yet part of the comparison gate. */
+  fanout: Schema.optional(CaseSample),
   /** Stored events the replay case decoded. Not compared. */
   replayEvents: Schema.optional(Schema.Number),
   /** RPC frames the live-turn case received. Not compared. */
   liveTurnFrames: Schema.optional(Schema.Number),
+  /** Concurrent subscribers in the fanout case. Not compared. */
+  fanoutClients: Schema.optional(Schema.Number),
 });
 export type Measured = typeof Measured.Type;
 

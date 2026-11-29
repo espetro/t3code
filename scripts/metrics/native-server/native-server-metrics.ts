@@ -73,6 +73,7 @@ import {
 const PositiveInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 const DEFAULT_RUNS = 15;
 const REPLAY_EVENTS = 3_000;
+const FANOUT_CLIENTS = 8;
 const encodeMetrics = Schema.encodeEffect(fromJsonStringPretty(NativeServerMetrics));
 const decodeMetrics = Schema.decodeUnknownEffect(Schema.fromJsonString(NativeServerMetrics));
 const decodeTicket = Schema.decodeUnknownEffect(
@@ -288,6 +289,15 @@ const seedReplayEvents = Effect.fn("nativeServer.seedReplay")(function* (
           'full-access', 'default', ${now}, ${now}, ${threadJson}
         )
       `;
+      yield* sql`
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, actor_kind, payload_json, metadata_json, application_event_version
+        ) VALUES (
+          'event:bench-replay:thread-created', 'thread', ${threadId}, 1,
+          'thread.created', ${now}, 'user', ${threadJson}, '{}', 2
+        )
+      `;
       yield* Effect.forEach(
         Array.from({ length: count }, (_, index) => index),
         (index) => {
@@ -298,7 +308,7 @@ const seedReplayEvents = Effect.fn("nativeServer.seedReplay")(function* (
                 event_id, aggregate_kind, stream_id, stream_version, event_type,
                 occurred_at, actor_kind, payload_json, metadata_json, application_event_version
               ) VALUES (
-                ${`event:bench-replay:${index}`}, 'thread', ${threadId}, ${index + 1},
+                ${`event:bench-replay:${index}`}, 'thread', ${threadId}, ${index + 2},
                 'turn-item.updated', ${now}, 'provider', ${payload}, '{}', 2
               )
             `;
@@ -337,6 +347,7 @@ const runConnected = Effect.fn("nativeServer.connected")(function* (options: {
   readonly platform: string;
   readonly sqlite: string;
   readonly replayEvents: number;
+  readonly fanoutClients: number;
 }) {
   const client = yield* attachPeer({ origin: options.origin, token: options.token });
   const connectedAt = yield* nowMs;
@@ -370,7 +381,7 @@ const runConnected = Effect.fn("nativeServer.connected")(function* (options: {
   const finished = yield* Deferred.make<void>();
   yield* client[ORCHESTRATION_V2_WS_METHODS.subscribeThread]({
     threadId,
-    afterSequence: options.replayEvents,
+    afterSequence: options.replayEvents + 1,
     requestCompletionMarker: true,
   }).pipe(
     Stream.runForEach((item) =>
@@ -415,12 +426,36 @@ const runConnected = Effect.fn("nativeServer.connected")(function* (options: {
     Math.round((yield* nowMs) - liveStarted),
   );
 
+  const fanoutStarted = yield* nowMs;
+  yield* Effect.forEach(
+    Array.from({ length: options.fanoutClients }, (_, index) => index),
+    () =>
+      Effect.gen(function* () {
+        const peer = yield* attachPeer({ origin: options.origin, token: options.token });
+        yield* subscribeUntilSynchronized(
+          peer[ORCHESTRATION_V2_WS_METHODS.subscribeThread]({
+            threadId,
+            afterSequence: 0,
+            requestCompletionMarker: true,
+          }),
+        );
+      }),
+    { concurrency: options.fanoutClients, discard: true },
+  );
+  const fanout = sampleCase(
+    options.pid,
+    options.platform,
+    Math.round((yield* nowMs) - fanoutStarted),
+  );
+
   return {
     idle,
     replay,
     liveTurn,
+    fanout,
     liveTurnFrames: yield* Ref.get(liveCount),
     replayEvents: options.replayEvents,
+    fanoutClients: options.fanoutClients,
   };
 });
 
@@ -428,6 +463,7 @@ const runOnce = Effect.fn("nativeServer.runOnce")(function* (options: {
   readonly bin: string;
   readonly launcher: "node" | "direct";
   readonly replayEvents: number;
+  readonly fanoutClients: number;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -459,6 +495,7 @@ const runOnce = Effect.fn("nativeServer.runOnce")(function* (options: {
     platform,
     sqlite,
     replayEvents: options.replayEvents,
+    fanoutClients: options.fanoutClients,
   }).pipe(
     Effect.scoped,
     Effect.onError((cause) =>
@@ -487,8 +524,10 @@ const runOnce = Effect.fn("nativeServer.runOnce")(function* (options: {
     replay: connected.replay,
     liveTurn: connected.liveTurn,
     reconnect,
+    fanout: connected.fanout,
     replayEvents: connected.replayEvents,
     liveTurnFrames: connected.liveTurnFrames,
+    fanoutClients: connected.fanoutClients,
   };
   return measured;
 });
@@ -554,6 +593,11 @@ const runCommand = Command.make(
       Flag.withDefault(REPLAY_EVENTS),
       Flag.withDescription("Stored events the replay case decodes."),
     ),
+    fanoutClients: Flag.Int("fanout-clients").pipe(
+      Flag.withSchema(PositiveInt),
+      Flag.withDefault(FANOUT_CLIENTS),
+      Flag.withDescription("Concurrent cold subscribers in the fanout case."),
+    ),
   },
   Effect.fn("nativeServer.run")(function* (input) {
     const meta = yield* metaFor(input);
@@ -565,6 +609,7 @@ const runCommand = Command.make(
           bin: input.bin,
           launcher: input.launcher,
           replayEvents: input.replayEvents,
+          fanoutClients: input.fanoutClients,
         }).pipe(Effect.scoped),
       );
     }
@@ -628,6 +673,10 @@ const abCommand = Command.make(
       Flag.withSchema(PositiveInt),
       Flag.withDefault(REPLAY_EVENTS),
     ),
+    fanoutClients: Flag.Int("fanout-clients").pipe(
+      Flag.withSchema(PositiveInt),
+      Flag.withDefault(FANOUT_CLIENTS),
+    ),
     threshold: Flag.Int("threshold").pipe(
       Flag.withDefault(10),
       Flag.withDescription("Percent a non-live-turn metric must move to count."),
@@ -658,6 +707,7 @@ const abCommand = Command.make(
           bin: sides[side].bin,
           launcher: sides[side].launcher,
           replayEvents: input.replayEvents,
+          fanoutClients: input.fanoutClients,
         }).pipe(Effect.scoped),
       save: (side, runs) =>
         encodeMetrics({ meta: metas[side]!, runs }).pipe(
