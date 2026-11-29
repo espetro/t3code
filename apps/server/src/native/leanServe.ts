@@ -13,6 +13,7 @@ import { DEFAULT_SERVER_CONFIG_JSON } from "./defaultServerConfig.ts";
 import { ensureFallback, fallbackActive, proxyHttp, proxyWebSocketUpgrade } from "./fallback.ts";
 import { SCHEMA_SNAPSHOT_SQL } from "./schemaSnapshot.ts";
 import {
+  consumeNativePairingCredential,
   findNativeSession,
   hasNativeSession,
   issueNativeAccessToken,
@@ -349,7 +350,10 @@ const handleBrowserSession = async (
   } catch {
     // Invalid JSON is an invalid credential below.
   }
-  if (!hasNativeAccess(options, credential)) {
+  // A pairing credential is a one-time token consumed on exchange; a session
+  // token also passes so the reusable development credential keeps working.
+  const consumed = consumeNativePairingCredential(options.baseDir, credential);
+  if (!consumed && !hasNativeAccess(options, credential)) {
     sendAuthInvalid(response);
     return;
   }

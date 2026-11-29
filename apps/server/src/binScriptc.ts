@@ -8,8 +8,11 @@ import { QrCode } from "@t3tools/shared/qrCode";
 
 import {
   issueNativeDetailedSession,
+  issueNativePairingCredential,
   issueNativeSession,
+  listNativePairingCredentials,
   listNativeSessions,
+  revokeNativePairingCredential,
   revokeNativeSession,
 } from "./native/sessionFile.ts";
 import { runLeanServe } from "./native/leanServe.ts";
@@ -162,7 +165,7 @@ const runNativePair = (args: ReadonlyArray<string>): number => {
     process.stderr.write("No running T3 Code server found.\n");
     return 1;
   }
-  const token = issueNativeSession(baseDir);
+  const token = issueNativePairingCredential(baseDir, {}).credential;
   const pairingUrl = `${origin}/pair#token=${token}`;
   const appLink = `t3code://pair?pairingUrl=${encodeURIComponent(pairingUrl)}`;
   process.stdout.write(
@@ -246,6 +249,106 @@ const iso = (ms: number): string => new Date(ms).toISOString();
 
 const nativeClientLine = (label: string | undefined): string =>
   label !== undefined && label.length > 0 ? label : "unlabeled client";
+
+
+const runNativeAuthPairing = (args: ReadonlyArray<string>): number => {
+  const baseDir = serveFlags(args).baseDir;
+  const json = args.includes("--json");
+  const sub = args[0];
+  if (sub === "create") {
+    const label = valueAfter(args, "--label");
+    const ttlValue = valueAfter(args, "--ttl");
+    const scopesValue = valueAfter(args, "--scopes");
+    const baseUrl = valueAfter(args, "--base-url");
+    let expiresAt: number | undefined;
+    if (ttlValue !== undefined) {
+      const seconds = parseTtlSeconds(ttlValue);
+      if (seconds === undefined) {
+        process.stderr.write(`Invalid TTL: ${ttlValue}. Use for example 5m, 1h, 30d, or 15 minutes.\n`);
+        return 1;
+      }
+      expiresAt = Date.now() + seconds * 1000;
+    }
+    const scopes = scopesValue !== undefined
+      ? scopesValue.split(",").map((scope) => scope.trim()).filter((scope) => scope.length > 0)
+      : AUTH_STANDARD_CLIENT_SCOPES;
+    const credential = issueNativePairingCredential(baseDir, {
+      ...(label === undefined ? {} : { label }),
+      scopes,
+      ...(expiresAt === undefined ? {} : { expiresAt }),
+    });
+    const pairUrl = baseUrl !== undefined && baseUrl.length > 0
+      ? `${baseUrl.replace(/\/$/, "")}/pair#token=${credential.credential}`
+      : undefined;
+    const expires = credential.expiresAt ?? 0;
+    if (json) {
+      process.stdout.write(`${JSON.stringify({
+        id: credential.id,
+        credential: credential.credential,
+        ...(credential.label === undefined ? {} : { label: credential.label }),
+        scopes,
+        expiresAt: iso(expires),
+        ...(pairUrl === undefined ? {} : { pairUrl }),
+      }, null, 2)}\n`);
+      return 0;
+    }
+    process.stdout.write(
+      [
+        `Issued client pairing token ${credential.id}.`,
+        `Token: ${credential.credential}`,
+        ...(pairUrl === undefined ? [] : [`Pair URL: ${pairUrl}`]),
+        `Expires at: ${iso(expires)}`,
+      ].join("\n") + "\n",
+    );
+    return 0;
+  }
+  if (sub === "list") {
+    const credentials = listNativePairingCredentials(baseDir);
+    if (json) {
+      process.stdout.write(`${JSON.stringify(credentials.map((row) => ({
+        id: row.id,
+        ...(row.label === undefined ? {} : { label: row.label }),
+        scopes: row.scopes ?? [],
+        createdAt: iso(row.createdAt ?? 0),
+        expiresAt: iso(row.expiresAt ?? 0),
+      })), null, 2)}\n`);
+      return 0;
+    }
+    if (credentials.length === 0) {
+      process.stdout.write("No active pairing credentials.\n");
+      return 0;
+    }
+    process.stdout.write(
+      credentials
+        .map((row) =>
+          [
+            `${row.id}${row.label !== undefined ? ` (${row.label})` : ""}`,
+            `  scopes: ${(row.scopes ?? []).join(" ")}`,
+            `  created: ${iso(row.createdAt ?? 0)}`,
+            `  expires: ${iso(row.expiresAt ?? 0)}`,
+          ].join("\n"),
+        )
+        .join("\n\n") + "\n",
+    );
+    return 0;
+  }
+  if (sub === "revoke") {
+    const id = args.find((arg) => !arg.startsWith("-") && arg !== "revoke");
+    if (id === undefined) {
+      process.stderr.write("Usage: t3 auth pairing revoke <id>\n");
+      return 1;
+    }
+    const revoked = revokeNativePairingCredential(baseDir, id);
+    process.stdout.write(
+      revoked
+        ? `Revoked pairing credential ${id}.\n`
+        : `No active pairing credential found for ${id}.\n`,
+    );
+    return 0;
+  }
+  process.stderr.write("Usage: t3 auth pairing <create|list|revoke> [flags]\n");
+  return 1;
+};
 
 const runNativeAuthSession = (args: ReadonlyArray<string>): number => {
   const baseDir = serveFlags(args).baseDir;
@@ -392,6 +495,10 @@ const main = async () => {
   }
   if (args[0] === "auth" && args[1] === "session") {
     process.exitCode = runNativeAuthSession(args.slice(2));
+    return;
+  }
+  if (args[0] === "auth" && args[1] === "pairing") {
+    process.exitCode = runNativeAuthPairing(args.slice(2));
     return;
   }
   if (args[0] === "pair") {

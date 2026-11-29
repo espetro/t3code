@@ -131,3 +131,102 @@ export const revokeNativeSession = (baseDir: string, sessionId: string): boolean
   writeSessions(baseDir, remaining);
   return true;
 };
+
+export interface NativePairingCredential {
+  readonly id: string;
+  readonly credential: string;
+  readonly scopes?: ReadonlyArray<string>;
+  readonly label?: string;
+  readonly createdAt?: number;
+  readonly expiresAt?: number;
+}
+
+const pairingPath = (baseDir: string) => NodePath.join(baseDir, "userdata", "native-pairing.json");
+
+const readPairingCredentials = (baseDir: string): Array<NativePairingCredential> => {
+  try {
+    const parsed: unknown = JSON.parse(NodeFS.readFileSync(pairingPath(baseDir), "utf8"));
+    if (!Array.isArray(parsed)) return [];
+    const credentials: Array<NativePairingCredential> = [];
+    for (const row of parsed) {
+      if (typeof row !== "object" || row === null) continue;
+      const id = Reflect.get(row, "id");
+      const credential = Reflect.get(row, "credential");
+      if (typeof id !== "string" || typeof credential !== "string") continue;
+      const scopes = Reflect.get(row, "scopes");
+      const label = Reflect.get(row, "label");
+      const createdAt = Reflect.get(row, "createdAt");
+      const expiresAt = Reflect.get(row, "expiresAt");
+      credentials.push({
+        id,
+        credential,
+        ...(Array.isArray(scopes) ? { scopes: scopes.filter((x): x is string => typeof x === "string") } : {}),
+        ...(typeof label === "string" ? { label } : {}),
+        ...(typeof createdAt === "number" ? { createdAt } : {}),
+        ...(typeof expiresAt === "number" ? { expiresAt } : {}),
+      });
+    }
+    return credentials;
+  } catch {
+    return [];
+  }
+};
+
+const writePairingCredentials = (baseDir: string, credentials: ReadonlyArray<NativePairingCredential>) => {
+  NodeFS.mkdirSync(NodePath.dirname(pairingPath(baseDir)), { recursive: true });
+  NodeFS.writeFileSync(pairingPath(baseDir), `${JSON.stringify(credentials)}\n`);
+};
+
+const activePairingCredentials = (baseDir: string): Array<NativePairingCredential> => {
+  const now = Date.now();
+  return readPairingCredentials(baseDir).filter(
+    (row) => row.expiresAt === undefined || row.expiresAt > now,
+  );
+};
+
+export const listNativePairingCredentials = (baseDir: string): Array<NativePairingCredential> =>
+  activePairingCredentials(baseDir);
+
+export interface NativePairingDetails {
+  readonly label?: string;
+  readonly scopes?: ReadonlyArray<string>;
+  readonly expiresAt?: number;
+}
+
+export const issueNativePairingCredential = (
+  baseDir: string,
+  details: NativePairingDetails,
+): NativePairingCredential => {
+  const credentials = activePairingCredentials(baseDir);
+  const credential: NativePairingCredential = {
+    id: `pair-${NodeCrypto.randomBytes(8).toString("hex")}`,
+    credential: NodeCrypto.randomBytes(24).toString("base64url"),
+    ...(details.scopes === undefined ? {} : { scopes: details.scopes }),
+    ...(details.label === undefined ? {} : { label: details.label }),
+    createdAt: Date.now(),
+    ...(details.expiresAt === undefined ? {} : { expiresAt: details.expiresAt }),
+  };
+  credentials.push(credential);
+  writePairingCredentials(baseDir, credentials);
+  return credential;
+};
+
+export const revokeNativePairingCredential = (baseDir: string, id: string): boolean => {
+  const credentials = readPairingCredentials(baseDir);
+  const remaining = credentials.filter((row) => row.id !== id);
+  if (remaining.length === credentials.length) return false;
+  writePairingCredentials(baseDir, remaining);
+  return true;
+};
+
+/** Consume a one-time pairing credential: returns true and removes it when valid. */
+export const consumeNativePairingCredential = (baseDir: string, credential: string): boolean => {
+  const credentials = readPairingCredentials(baseDir);
+  const now = Date.now();
+  const match = credentials.find(
+    (row) => row.credential === credential && (row.expiresAt === undefined || row.expiresAt > now),
+  );
+  if (match === undefined) return false;
+  writePairingCredentials(baseDir, credentials.filter((row) => row.id !== match.id));
+  return true;
+};
