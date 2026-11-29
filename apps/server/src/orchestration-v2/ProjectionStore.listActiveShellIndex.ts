@@ -3,6 +3,7 @@
 // Split out of ProjectionStore.ts so scriptc tsc-ts can compile the native server
 // (scriptc#4381 per-file memcpy). Behavior is unchanged; the factory passes
 // its scope as `ctx` and this module returns the original Effect.fn.
+import { pickScriptcBindCtx } from "./scriptcBindScope.ts";
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
 import { applyOrchestrationV2ThreadVisit } from "@t3tools/contracts/orchestrationV2";
 import { pendingGuestMessageCount } from "@t3tools/contracts/guestShare";
@@ -146,8 +147,9 @@ import { routineSpan } from "@t3tools/shared/observability";
 import type { ActiveShellIndexEntry } from "./ProjectionStore.ts";
 
 // oxlint-disable-next-line typescript/no-explicit-any -- scriptc#4381: factory scope bag
-export const bindListActiveShellIndex = (ctx: any) =>
-  Effect.fn("ProjectionStore.listActiveShellIndex")(function* () {
+export const bindListActiveShellIndex = (ctx: any) => {
+  const readError = (cause: unknown) => pickScriptcBindCtx(ctx).shellSnapshotReadError(cause);
+  return Effect.fn("ProjectionStore.listActiveShellIndex")(function* () {
     const { shellIndexLineage, shellSnapshotReadError, sql, PENDING_ITEMS_INDEX, indexedField } =
       ctx;
 
@@ -245,4 +247,5 @@ export const bindListActiveShellIndex = (ctx: any) =>
       mayBeLive: row.may_be_live === 1,
       hasRemoteTasks: row.has_remote_tasks === 1,
     }));
-  }, Effect.mapError(shellSnapshotReadError));
+  }, Effect.mapError(readError));
+};

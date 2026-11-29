@@ -26,9 +26,12 @@ const readSessions = (baseDir: string): Array<NativeSession> => {
 
 export const issueNativeSession = (baseDir: string): string => {
   NodeFS.mkdirSync(NodePath.join(baseDir, "userdata"), { recursive: true });
+  // The lazy fallback server accepts one reusable development credential. Keep the
+  // first native session stable so tokens issued by separate CLI invocations match it.
+  const existing = readSessions(baseDir)[0];
+  if (existing !== undefined) return existing.token;
   const token = NodeCrypto.randomBytes(24).toString("base64url");
-  const next = [...readSessions(baseDir), { token }];
-  NodeFS.writeFileSync(sessionPath(baseDir), `${JSON.stringify(next)}\n`);
+  NodeFS.writeFileSync(sessionPath(baseDir), `${JSON.stringify([{ token }])}\n`);
   return token;
 };
 

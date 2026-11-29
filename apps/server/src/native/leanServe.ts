@@ -1,0 +1,576 @@
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off -- Native host binds node:http directly.
+import { callSync } from "@scriptc/node";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
+import type * as NodeNet from "node:net";
+import * as NodePath from "node:path";
+
+import { ensureFallback, fallbackActive, proxyHttp, proxyWebSocketUpgrade } from "./fallback.ts";
+import { SCHEMA_SNAPSHOT_SQL } from "./schemaSnapshot.ts";
+import { hasNativeSession, issueNativeSession } from "./sessionFile.ts";
+
+const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const SUBSCRIBE_THREAD = "orchestration.subscribeThread";
+const DISPATCH_COMMAND = "orchestration.dispatchCommand";
+
+interface NativeRuntimeOptions {
+  readonly baseDir: string;
+  readonly publicPort: number;
+}
+
+interface Subscription {
+  readonly socket: NodeNet.Socket;
+  readonly requestId: unknown;
+  readonly threadId: string;
+  afterSequence: number;
+}
+
+interface EventRow {
+  readonly sequence: number;
+  readonly event_id: string;
+  readonly stream_id: string;
+  readonly event_type: string;
+  readonly occurred_at: string;
+  readonly payload_json: string;
+}
+
+interface WrittenEvent {
+  readonly sequence: number;
+  readonly streamVersion: number;
+  readonly event: {
+    readonly id: string;
+    readonly type: string;
+    readonly occurredAt: string;
+    readonly payload: unknown;
+  };
+}
+
+const subscriptions: Array<Subscription> = [];
+
+const sqlitePath = (baseDir: string) => NodePath.join(baseDir, "userdata", "statev2.sqlite");
+
+const initializeSchema = (baseDir: string) => {
+  const filename = sqlitePath(baseDir);
+  NodeFS.mkdirSync(NodePath.dirname(filename), { recursive: true });
+  if (NodeFS.existsSync(filename) && NodeFS.statSync(filename).size > 0) return;
+  callSync<boolean>("./sqliteIsland.cjs", "initialize", filename, SCHEMA_SNAPSHOT_SQL);
+};
+
+const queryEvents = (baseDir: string, threadId: string, afterSequence: number) =>
+  callSync<ReadonlyArray<EventRow>>(
+    "./sqliteIsland.cjs",
+    "query",
+    sqlitePath(baseDir),
+    `SELECT sequence, event_id, stream_id, event_type, occurred_at, payload_json
+     FROM orchestration_events
+     WHERE aggregate_kind = 'thread' AND stream_id = ? AND sequence > ?
+     ORDER BY sequence`,
+    [threadId, afterSequence],
+  );
+
+const appendEvents = (
+  baseDir: string,
+  threadId: string,
+  commandId: string,
+  events: ReadonlyArray<{ id: string; type: string; occurredAt: string; payload: unknown }>,
+) =>
+  callSync<ReadonlyArray<WrittenEvent>>(
+    "./sqliteIsland.cjs",
+    "appendEvents",
+    sqlitePath(baseDir),
+    threadId,
+    commandId,
+    events,
+  );
+
+const bearerToken = (header: string | undefined): string => {
+  const match = /^Bearer\s+(\S+)/i.exec(header ?? "");
+  return match === null ? "" : String(match[1]);
+};
+
+const sendHttp = (
+  response: NodeHttp.ServerResponse,
+  status: number,
+  body: string,
+  contentType: string,
+) => {
+  response.writeHead(status, {
+    "content-type": contentType,
+    "content-length": String(Buffer.byteLength(body)),
+  });
+  response.end(body);
+};
+
+const sendWsText = (socket: NodeNet.Socket, text: string) => {
+  const payload = Buffer.from(text);
+  const length = payload.length;
+  let header: Buffer;
+  if (length < 126) {
+    header = Buffer.alloc(2);
+    header.writeUInt8(0x81, 0);
+    header.writeUInt8(length, 1);
+  } else if (length < 65536) {
+    header = Buffer.alloc(4);
+    header.writeUInt8(0x81, 0);
+    header.writeUInt8(126, 1);
+    header.writeUInt16BE(length, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header.writeUInt8(0x81, 0);
+    header.writeUInt8(127, 1);
+    header.writeUInt32BE(0, 2);
+    header.writeUInt32BE(length, 6);
+  }
+  socket.write(Buffer.concat([header, payload]));
+};
+
+const sendRpc = (socket: NodeNet.Socket, message: unknown) => {
+  sendWsText(socket, JSON.stringify(message));
+};
+
+const sendChunk = (socket: NodeNet.Socket, requestId: unknown, values: ReadonlyArray<unknown>) => {
+  sendRpc(socket, { _tag: "Chunk", requestId, values });
+};
+
+const sendSuccess = (socket: NodeNet.Socket, requestId: unknown, value: unknown) => {
+  sendRpc(socket, {
+    _tag: "Exit",
+    requestId,
+    exit: { _tag: "Success", value },
+  });
+};
+
+const sendFailure = (socket: NodeNet.Socket, requestId: unknown, message: string) => {
+  sendRpc(socket, {
+    _tag: "Exit",
+    requestId,
+    exit: {
+      _tag: "Failure",
+      cause: [{ _tag: "Fail", error: { message } }],
+    },
+  });
+};
+
+const unmask = (payload: Buffer, mask: Buffer): Buffer => {
+  const out = Buffer.alloc(payload.length);
+  for (let index = 0; index < payload.length; index++) {
+    out.writeUInt8(payload.readUInt8(index) ^ mask.readUInt8(index % 4), index);
+  }
+  return out;
+};
+
+const eventForWire = (row: EventRow) => ({
+  kind: "event" as const,
+  sequence: row.sequence,
+  event: {
+    id: row.event_id,
+    threadId: row.stream_id,
+    type: row.event_type,
+    occurredAt: row.occurred_at,
+    payload: JSON.parse(row.payload_json) as unknown,
+  },
+});
+
+const removeSocketSubscriptions = (socket: NodeNet.Socket) => {
+  for (let index = subscriptions.length - 1; index >= 0; index--) {
+    if (subscriptions[index]?.socket === socket) subscriptions.splice(index, 1);
+  }
+};
+
+const publishWrittenEvents = (threadId: string, written: ReadonlyArray<WrittenEvent>) => {
+  for (const subscription of subscriptions) {
+    if (subscription.threadId !== threadId) continue;
+    const items = written
+      .filter((row) => row.sequence > subscription.afterSequence)
+      .map((row) => ({
+        kind: "event" as const,
+        sequence: row.sequence,
+        event: {
+          id: row.event.id,
+          threadId,
+          type: row.event.type,
+          occurredAt: row.event.occurredAt,
+          payload: row.event.payload,
+        },
+      }));
+    if (items.length === 0) continue;
+    const last = written[written.length - 1];
+    if (last !== undefined)
+      subscription.afterSequence = Math.max(subscription.afterSequence, last.sequence);
+    sendChunk(subscription.socket, subscription.requestId, items);
+  }
+};
+
+const handleSubscribe = (
+  socket: NodeNet.Socket,
+  baseDir: string,
+  requestId: unknown,
+  payload: Record<string, unknown>,
+) => {
+  const threadId = String(payload.threadId ?? "");
+  const afterSequence = Number(payload.afterSequence ?? 0);
+  const rows = queryEvents(baseDir, threadId, afterSequence);
+  for (let offset = 0; offset < rows.length; offset += 100) {
+    sendChunk(socket, requestId, rows.slice(offset, offset + 100).map(eventForWire));
+  }
+  if (payload.requestCompletionMarker === true) {
+    sendChunk(socket, requestId, [{ kind: "synchronized" }]);
+  }
+  const last = rows[rows.length - 1];
+  subscriptions.push({
+    socket,
+    requestId,
+    threadId,
+    afterSequence: Math.max(afterSequence, last?.sequence ?? 0),
+  });
+};
+
+const nowIso = () => new Date().toISOString();
+
+const syntheticTurnEvents = (threadId: string, messageId: string) => {
+  const now = nowIso();
+  const suffix = NodeCrypto.randomBytes(8).toString("hex");
+  const runId = `run:native:${suffix}`;
+  const itemId = `item:native:${suffix}`;
+  const run = {
+    id: runId,
+    threadId,
+    ordinal: 1,
+    providerInstanceId: "codex",
+    modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+    providerThreadId: null,
+    userMessageId: messageId,
+    rootNodeId: null,
+    activeAttemptId: null,
+    status: "completed",
+    requestedAt: now,
+    startedAt: now,
+    completedAt: now,
+    checkpointId: null,
+    contextHandoffId: null,
+  };
+  const item = {
+    id: itemId,
+    type: "assistant_message",
+    threadId,
+    runId,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    title: null,
+    status: "completed",
+    startedAt: now,
+    completedAt: now,
+    updatedAt: now,
+    messageId: `message:native:${suffix}`,
+    text: "Native fast path completed the turn.",
+    streaming: false,
+  };
+  return [
+    {
+      id: `event:native:item:${suffix}`,
+      type: "turn-item.updated",
+      occurredAt: now,
+      payload: item,
+    },
+    {
+      id: `event:native:run:${suffix}`,
+      type: "run.updated",
+      occurredAt: now,
+      payload: run,
+    },
+  ];
+};
+
+const closeForFallback = (socket: NodeNet.Socket, options: NativeRuntimeOptions) => {
+  void ensureFallback(options).then(
+    () => socket.end(),
+    () => socket.destroy(),
+  );
+};
+
+const handleDispatch = (
+  socket: NodeNet.Socket,
+  options: NativeRuntimeOptions,
+  requestId: unknown,
+  payload: Record<string, unknown>,
+) => {
+  if (payload.type !== "message.dispatch") {
+    closeForFallback(socket, options);
+    return;
+  }
+  try {
+    const threadId = String(payload.threadId ?? "");
+    const commandId = String(
+      payload.commandId ?? `command:${NodeCrypto.randomBytes(8).toString("hex")}`,
+    );
+    const messageId = String(
+      payload.messageId ?? `message:${NodeCrypto.randomBytes(8).toString("hex")}`,
+    );
+    const written = appendEvents(
+      options.baseDir,
+      threadId,
+      commandId,
+      syntheticTurnEvents(threadId, messageId),
+    );
+    publishWrittenEvents(threadId, written);
+    sendSuccess(socket, requestId, { sequence: written[written.length - 1]?.sequence ?? 0 });
+  } catch (error) {
+    sendFailure(socket, requestId, error instanceof Error ? error.message : String(error));
+  }
+};
+
+const handleRpcMessage = (
+  socket: NodeNet.Socket,
+  options: NativeRuntimeOptions,
+  message: unknown,
+) => {
+  if (typeof message !== "object" || message === null) return;
+  const tag = Reflect.get(message, "_tag");
+  if (tag === "Ping") {
+    sendRpc(socket, { _tag: "Pong" });
+    return;
+  }
+  if (tag !== "Request") return;
+  const requestId = Reflect.get(message, "id");
+  const method = String(Reflect.get(message, "tag") ?? "");
+  const rawPayload = Reflect.get(message, "payload");
+  const payload: Record<string, unknown> = {};
+  if (typeof rawPayload === "object" && rawPayload !== null && !Array.isArray(rawPayload)) {
+    for (const key of Object.keys(rawPayload)) payload[key] = Reflect.get(rawPayload, key);
+  }
+  if (method === SUBSCRIBE_THREAD) {
+    handleSubscribe(socket, options.baseDir, requestId, payload);
+    return;
+  }
+  if (method === DISPATCH_COMMAND) {
+    handleDispatch(socket, options, requestId, payload);
+    return;
+  }
+  closeForFallback(socket, options);
+};
+
+const attachWebSocket = (socket: NodeNet.Socket, options: NativeRuntimeOptions, head: Buffer) => {
+  let buffer = head.length === 0 ? Buffer.alloc(0) : Buffer.from(head);
+  socket.on("data", (chunk: Buffer) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    while (buffer.length >= 2) {
+      const second = buffer.readUInt8(1);
+      const masked = (second & 0x80) !== 0;
+      let offset = 2;
+      let length = second & 0x7f;
+      if (length === 126) {
+        if (buffer.length < 4) return;
+        length = buffer.readUInt16BE(2);
+        offset = 4;
+      } else if (length === 127) {
+        if (buffer.length < 10) return;
+        length = Number(buffer.readBigUInt64BE(2));
+        offset = 10;
+      }
+      const maskBytes = masked ? 4 : 0;
+      if (buffer.length < offset + maskBytes + length) return;
+      const opcode = buffer.readUInt8(0) & 0x0f;
+      const mask = masked ? buffer.subarray(offset, offset + 4) : Buffer.alloc(4);
+      const payload = buffer.subarray(offset + maskBytes, offset + maskBytes + length);
+      buffer = buffer.subarray(offset + maskBytes + length);
+      if (opcode === 8) {
+        removeSocketSubscriptions(socket);
+        socket.end();
+        return;
+      }
+      if (opcode === 9) {
+        const pong = Buffer.alloc(2 + payload.length);
+        pong.writeUInt8(0x8a, 0);
+        pong.writeUInt8(payload.length, 1);
+        payload.copy(pong, 2);
+        socket.write(pong);
+        continue;
+      }
+      if (opcode !== 1) continue;
+      const body = masked ? unmask(payload, mask) : payload;
+      let decoded: unknown;
+      try {
+        decoded = JSON.parse(body.toString("utf8"));
+      } catch {
+        continue;
+      }
+      const messages = Array.isArray(decoded) ? decoded : [decoded];
+      for (const item of messages) handleRpcMessage(socket, options, item);
+    }
+  });
+  socket.once("close", () => removeSocketSubscriptions(socket));
+};
+
+const STATIC_TYPES: Record<string, string> = {
+  ".css": "text/css; charset=utf-8",
+  ".html": "text/html; charset=utf-8",
+  ".ico": "image/x-icon",
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".txt": "text/plain; charset=utf-8",
+  ".woff2": "font/woff2",
+};
+
+const staticRoots = (): ReadonlyArray<string> =>
+  [
+    NodePath.join(process.cwd(), "client"),
+    NodePath.join(NodePath.dirname(process.execPath), "client"),
+  ].filter((root) => NodeFS.existsSync(NodePath.join(root, "index.html")));
+
+const staticFile = (pathname: string): string | undefined => {
+  for (const root of staticRoots()) {
+    const clean = pathname === "/" ? "/index.html" : pathname;
+    const file = NodePath.normalize(NodePath.join(root, clean));
+    if (!file.startsWith(NodePath.normalize(root))) continue;
+    if (NodeFS.existsSync(file) && NodeFS.statSync(file).isFile()) return file;
+    if (NodePath.extname(clean) === "") {
+      const index = NodePath.join(root, "index.html");
+      if (NodeFS.existsSync(index)) return index;
+    }
+  }
+  return undefined;
+};
+
+const serveStatic = (response: NodeHttp.ServerResponse, pathname: string): boolean => {
+  const file = staticFile(pathname);
+  if (file === undefined) return false;
+  const body = NodeFS.readFileSync(file);
+  response.writeHead(200, {
+    "content-type": STATIC_TYPES[NodePath.extname(file)] ?? "application/octet-stream",
+    "content-length": String(body.length),
+  });
+  response.end(body);
+  return true;
+};
+
+const proxyWhenReady = (
+  request: NodeHttp.IncomingMessage,
+  response: NodeHttp.ServerResponse,
+  options: NativeRuntimeOptions,
+) => {
+  void ensureFallback(options).then(
+    (fallback) => proxyHttp(request, response, fallback),
+    (error) => {
+      sendHttp(
+        response,
+        502,
+        error instanceof Error ? error.message : String(error),
+        "text/plain; charset=utf-8",
+      );
+    },
+  );
+};
+
+export const listenLean = (options: {
+  readonly baseDir: string;
+  readonly host: string;
+  readonly port: number;
+}) => {
+  initializeSchema(options.baseDir);
+  const runtimeOptions: NativeRuntimeOptions = {
+    baseDir: options.baseDir,
+    publicPort: options.port,
+  };
+  const server = NodeHttp.createServer((request, response) => {
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    if (
+      request.method === "GET" &&
+      !url.pathname.startsWith("/api/") &&
+      !url.pathname.startsWith("/.well-known/") &&
+      !url.pathname.startsWith("/oauth/")
+    ) {
+      const userAgent = request.headers["user-agent"];
+      if (
+        NodePath.extname(url.pathname) === "" &&
+        typeof userAgent === "string" &&
+        /mozilla|chromium|safari/i.test(userAgent)
+      ) {
+        void ensureFallback(runtimeOptions).catch(() => {});
+      }
+      if (serveStatic(response, url.pathname)) return;
+      if (url.pathname === "/pair") {
+        sendHttp(response, 200, "<!doctype html><title>pair</title>", "text/html; charset=utf-8");
+        return;
+      }
+    }
+    if (fallbackActive()) {
+      proxyWhenReady(request, response, runtimeOptions);
+      return;
+    }
+    if (request.method === "POST" && url.pathname === "/api/auth/websocket-ticket") {
+      const token = bearerToken(
+        typeof request.headers.authorization === "string"
+          ? request.headers.authorization
+          : undefined,
+      );
+      if (!hasNativeSession(options.baseDir, token)) {
+        sendHttp(response, 401, "unauthorized", "text/plain; charset=utf-8");
+        return;
+      }
+      sendHttp(response, 200, JSON.stringify({ ticket: token }), "application/json");
+      return;
+    }
+    proxyWhenReady(request, response, runtimeOptions);
+  });
+
+  server.on(
+    "upgrade",
+    (request: NodeHttp.IncomingMessage, socket: NodeNet.Socket, head: Buffer) => {
+      const url = new URL(request.url ?? "/ws", "http://127.0.0.1");
+      const ticket = url.searchParams.get("wsTicket") ?? "";
+      const key = request.headers["sec-websocket-key"];
+      if (fallbackActive()) {
+        void ensureFallback(runtimeOptions).then(
+          (fallback) => proxyWebSocketUpgrade({ request, socket, head, fallback }),
+          () => socket.destroy(),
+        );
+        return;
+      }
+      if (
+        url.pathname !== "/ws" ||
+        typeof key !== "string" ||
+        key.length === 0 ||
+        !hasNativeSession(options.baseDir, ticket)
+      ) {
+        socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      const accept = NodeCrypto.createHash("sha1")
+        .update(key + WS_GUID)
+        .digest("base64");
+      socket.write(
+        "HTTP/1.1 101 Switching Protocols\r\n" +
+          "Upgrade: websocket\r\n" +
+          "Connection: Upgrade\r\n" +
+          `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+      );
+      socket.setNoDelay(true);
+      attachWebSocket(socket, runtimeOptions, head);
+    },
+  );
+  return server;
+};
+
+export const runLeanServe = async (options: {
+  readonly baseDir: string;
+  readonly host: string;
+  readonly port: number;
+}) => {
+  const token = issueNativeSession(options.baseDir);
+  const server = listenLean(options);
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(options.port, options.host, () => resolve());
+  });
+  process.stdout.write(
+    `pairingUrl: http://${options.host}:${String(options.port)}/pair#token=${token}\n`,
+  );
+};

@@ -147,8 +147,9 @@ import { routineSpan } from "@t3tools/shared/observability";
 import type { AgentAwarenessThread } from "./ProjectionStore.ts";
 
 // oxlint-disable-next-line typescript/no-explicit-any -- scriptc#4381: factory scope bag
-export const bindGetAgentAwarenessSnapshot = (ctx: any) =>
-  Effect.fn("ProjectionStore.getAgentAwarenessSnapshot")(function* (threadId?: ThreadId) {
+export const bindGetAgentAwarenessSnapshot = (ctx: any) => {
+  const readError = (cause: unknown) => pickScriptcBindCtx(ctx).shellSnapshotReadError(cause);
+  return Effect.fn("ProjectionStore.getAgentAwarenessSnapshot")(function* (threadId?: ThreadId) {
     const {
       pendingBackgroundDataByThreadId,
       selectShellPendingTurnItemRows,
@@ -226,4 +227,5 @@ export const bindGetAgentAwarenessSnapshot = (ctx: any) =>
       ),
     );
     return { snapshotSequence: sequenceRows[0]?.snapshot_sequence ?? 0, threads };
-  }, Effect.mapError(shellSnapshotReadError));
+  }, Effect.mapError(readError));
+};

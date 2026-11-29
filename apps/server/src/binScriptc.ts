@@ -1,78 +1,78 @@
-import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
-import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as Console from "effect/Console";
-import * as Effect from "effect/Effect";
-import { Command, Flag } from "effect/cli";
+#!/usr/bin/env node
+// Native scriptc entry. Keep this graph small: the compatibility server is lazy.
+import * as NodeChildProcess from "node:child_process";
+import * as NodePath from "node:path";
 
-import packageJson from "../package.json" with { type: "json" };
-import { isEntrypoint } from "./entrypoint.ts";
 import { issueNativeSession } from "./native/sessionFile.ts";
-import { runNativeServe } from "./native/serve.ts";
+import { runLeanServe } from "./native/leanServe.ts";
 
-const resolveBaseDir = (flag: string) =>
-  flag.length > 0 ? flag : (process.env.T3CODE_HOME ?? process.cwd());
+interface ServeFlags {
+  readonly baseDir: string;
+  readonly host: string;
+  readonly port: number;
+}
 
-const serveFlags = {
-  baseDir: Flag.String("base-dir").pipe(Flag.withDefault("")),
-  port: Flag.Int("port").pipe(Flag.withDefault(13773)),
-  host: Flag.String("host").pipe(Flag.withDefault("127.0.0.1")),
+const valueAfter = (args: ReadonlyArray<string>, name: string): string | undefined => {
+  const index = args.indexOf(name);
+  return index >= 0 ? args[index + 1] : undefined;
 };
 
-const runServe = (flags: {
-  readonly baseDir: string;
-  readonly port: number;
-  readonly host: string;
-}) =>
-  runNativeServe({
-    baseDir: resolveBaseDir(flags.baseDir),
-    host: flags.host,
-    port: flags.port,
+const serveFlags = (args: ReadonlyArray<string>): ServeFlags => ({
+  baseDir:
+    valueAfter(args, "--base-dir") ??
+    (process.env.T3CODE_HOME === undefined || process.env.T3CODE_HOME.length === 0
+      ? process.cwd()
+      : process.env.T3CODE_HOME),
+  host: valueAfter(args, "--host") ?? "127.0.0.1",
+  port: Number(valueAfter(args, "--port") ?? "13773"),
+});
+
+const delegate = (args: ReadonlyArray<string>): Promise<number> =>
+  new Promise((resolve, reject) => {
+    const bin = NodePath.join(NodePath.dirname(process.execPath), "bin.mjs");
+    const child = NodeChildProcess.spawn(
+      process.env.T3_NATIVE_FALLBACK_NODE ?? "node",
+      [bin, ...args],
+      {
+        stdio: "inherit",
+        env: process.env,
+      },
+    );
+    child.once("error", reject);
+    child.once("exit", (code) => resolve(code ?? 1));
   });
 
-export const serveCommand = Command.make("serve", serveFlags).pipe(
-  Command.withShortDescription("Run T3 Code in this terminal, with no browser."),
-  Command.withHandler(runServe),
-);
+const main = async () => {
+  const args = process.argv.slice(2);
+  if (args[0] === "auth" && args[1] === "session" && args[2] === "issue") {
+    process.stdout.write(`${issueNativeSession(serveFlags(args).baseDir)}\n`);
+    return;
+  }
+  if (args[0] === "pair") {
+    process.exitCode = await delegate(args);
+    return;
+  }
+  if (args[0] === "--help" || args[0] === "-h" || args[0] === "help") {
+    process.exitCode = await delegate(args);
+    return;
+  }
+  const commandArgs = args[0] === "serve" || args[0] === "start" ? args.slice(1) : args;
+  const command = args[0] ?? "";
+  if (
+    args.length > 0 &&
+    command !== "serve" &&
+    command !== "start" &&
+    command.startsWith("--") === false
+  ) {
+    process.exitCode = await delegate(args);
+    return;
+  }
+  await runLeanServe(serveFlags(commandArgs));
+};
 
-export const startCommand = Command.make("start", serveFlags).pipe(
-  Command.unlisted,
-  Command.withHandler(runServe),
-);
-
-const sessionIssueCommand = Command.make("issue", {
-  baseDir: Flag.String("base-dir").pipe(Flag.withDefault("")),
-  tokenOnly: Flag.Boolean("token-only").pipe(Flag.withDefault(false)),
-}).pipe(
-  Command.withHandler((flags) => Console.log(issueNativeSession(resolveBaseDir(flags.baseDir)))),
-);
-
-const sessionCommand = Command.make("session").pipe(Command.withSubcommands([sessionIssueCommand]));
-
-export const authCommand = Command.make("auth").pipe(Command.withSubcommands([sessionCommand]));
-
-export const pairCommand = Command.make("pair", {
-  baseDir: Flag.String("base-dir").pipe(Flag.withDefault("")),
-}).pipe(Command.withHandler(() => Console.log("Open the pairing URL printed by `t3 serve`.")));
-
-const cli = Command.make("t3", serveFlags).pipe(
-  Command.withDescription(
-    "Run T3 Code in this terminal. Native builds include serve, start, pair, and auth.",
-  ),
-  Command.withHandler(runServe),
-  Command.withSubcommands([startCommand, serveCommand, pairCommand, authCommand]),
-);
-
-if (
-  isEntrypoint({
-    moduleUrl: import.meta.url,
-    entryPath: process.argv[1],
-    runtimeMain: import.meta.main,
-  })
-) {
-  NodeRuntime.runMain(
-    Command.run(cli, { version: packageJson.version }).pipe(
-      Effect.provide(NodeServices.layer),
-      Effect.orDie,
-    ),
+void main().catch((error: unknown) => {
+  process.stderr.write(
+    `${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`,
   );
-}
+  process.exitCode = 1;
+});
