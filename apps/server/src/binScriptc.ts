@@ -166,6 +166,48 @@ const runNativePair = (args: ReadonlyArray<string>): number => {
   return 0;
 };
 
+const nativeCliVersion = "0.1.13 (scriptc native)";
+
+const nativeHelpTopics: ReadonlySet<string> = new Set(["serve", "start", "pair", "session-issue"]);
+
+const nativeHelpText = (topic: string | undefined): string => {
+  if (topic === "pair") {
+    return `t3 pair - Pair a browser or device with the running server.
+
+Usage: t3 pair [--port <port>] [--host <host>] [--base-dir <dir>]
+
+Prints the pairing URL, token, app link, and a terminal QR code for the
+server in the base directory. Use --tailscale for pairing over Tailscale
+(runs through the compatibility server).
+`;
+  }
+  if (topic === "session-issue") {
+    return `t3 session-issue - Issue a session token for the server in the base directory.
+
+Usage: t3 session-issue [--base-dir <dir>]
+`;
+  }
+  return `t3 - T3 Code (scriptc native build 0.1.13)
+
+Usage: t3 [command] [flags]
+
+Natively implemented commands:
+  serve, start     Run the server in this terminal (default command)
+  pair             Pair a browser or device with the running server
+  session-issue    Issue a session token
+  version          Print the version
+  help             Show this help
+
+Flags for serve/start:
+  --port <port>       Port to listen on
+  --host <host>       Host to bind (default 127.0.0.1)
+  --base-dir <dir>    Server state directory
+
+Any other command runs through the bundled compatibility server with full
+feature parity. See https://github.com/espetro/t3code for documentation.
+`;
+};
+
 const main = async () => {
   const args = process.argv.slice(2);
   const bootstrapFdValue = valueAfter(args, "--bootstrap-fd");
@@ -199,7 +241,17 @@ const main = async () => {
       : runNativePair(args.slice(1));
     return;
   }
+  if (args[0] === "--version" || args[0] === "-v" || args[0] === "version") {
+    process.stdout.write(`${nativeCliVersion}\n`);
+    return;
+  }
   if (args[0] === "--help" || args[0] === "-h" || args[0] === "help") {
+    // Native help covers the commands this binary runs without the compatibility server;
+    // any other command's detailed help still delegates.
+    if (args.length === 1 || (args[1] !== undefined && nativeHelpTopics.has(args[1]))) {
+      process.stdout.write(nativeHelpText(args[1]));
+      return;
+    }
     process.exitCode = await delegate(args);
     return;
   }
