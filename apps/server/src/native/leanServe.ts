@@ -966,7 +966,12 @@ export const listenLean = (options: {
         return;
       }
     }
-    if (request.method === "POST" && url.pathname === "/api/auth/websocket-ticket") {
+    if (
+      request.method === "POST" &&
+      (url.pathname === "/api/auth/websocket-ticket" ||
+        url.pathname === "/api/auth/websocket-ticket/rpc" ||
+        url.pathname === "/api/auth/websocket-ticket/media")
+    ) {
       const token = bearerToken(
         typeof request.headers.authorization === "string"
           ? request.headers.authorization
@@ -981,7 +986,15 @@ export const listenLean = (options: {
         sendHttp(response, 401, "unauthorized", "text/plain; charset=utf-8");
         return;
       }
-      sendHttp(response, 200, JSON.stringify({ ticket: issueNativeTicket() }), "application/json");
+      sendHttp(
+        response,
+        200,
+        JSON.stringify({
+          ticket: issueNativeTicket(),
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        }),
+        "application/json",
+      );
       return;
     }
     proxyWhenReady(request, response, runtimeOptions);
@@ -992,6 +1005,12 @@ export const listenLean = (options: {
     (request: NodeHttp.IncomingMessage, socket: NodeNet.Socket, head: Buffer) => {
       const url = new URL(request.url ?? "/ws", "http://127.0.0.1");
       const ticket = url.searchParams.get("wsTicket") ?? "";
+      const cookie = cookieToken(
+        typeof request.headers.cookie === "string" ? request.headers.cookie : undefined,
+        nativeSessionCookieName(runtimeOptions),
+      );
+      const nativeAuthorized =
+        hasNativeTicket(ticket) || (ticket.length === 0 && hasNativeAccess(runtimeOptions, cookie));
       const key = request.headers["sec-websocket-key"];
       const useFallback =
         fallbackTickets.has(ticket) || (fallbackActive() && !hasNativeTicket(ticket));
@@ -1006,7 +1025,7 @@ export const listenLean = (options: {
         url.pathname !== "/ws" ||
         typeof key !== "string" ||
         key.length === 0 ||
-        !hasNativeTicket(ticket)
+        !nativeAuthorized
       ) {
         socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
         socket.destroy();
