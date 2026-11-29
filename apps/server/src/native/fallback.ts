@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Native fallback supervisor and loopback proxy helpers.
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off -- Native fallback supervisor and loopback proxy helpers.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
@@ -176,6 +176,10 @@ export function proxyHttp(
     }
   }
   upstream.setHeader("host", `127.0.0.1:${String(fallback.port)}`);
+  // The native front door is the public authentication boundary. Translate any
+  // accepted native credential into the fallback supervisor's private credential;
+  // browser-session cookies and expiring native access tokens are not shared state.
+  upstream.setHeader("authorization", `Bearer ${fallback.accessToken}`);
   upstream.once("error", () => {
     if (!response.headersSent) {
       response.writeHead(502, { "content-type": "text/plain; charset=utf-8" });

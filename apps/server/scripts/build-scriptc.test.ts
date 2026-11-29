@@ -59,6 +59,27 @@ it("accepts desktop bootstrap launches without delegating to Node", () => {
   expect(fallback).toContain("desktopBootstrapToken");
 });
 
+it("serves native browser bootstrap auth and trusts fallback only behind the front door", () => {
+  const leanServe = read("../src/native/leanServe.ts");
+  expect(leanServe).toContain("/.well-known/t3/environment");
+  expect(leanServe).toContain("/api/auth/session");
+  expect(leanServe).toContain("/api/auth/browser-session");
+  expect(leanServe).toContain("/oauth/token");
+  expect(leanServe).toContain("nativeSessionCookieName");
+  expect(leanServe).toContain("issueNativeAccessToken");
+  expect(leanServe).toContain("browser-session-cookie");
+
+  const sessionFile = read("../src/native/sessionFile.ts");
+  expect(sessionFile).toContain("expiresAt");
+  expect(sessionFile).toContain("issueNativeAccessToken");
+  expect(sessionFile).toContain("findNativeSession");
+
+  const fallback = read("../src/native/fallback.ts");
+  expect(fallback).toContain(
+    'upstream.setHeader("authorization", `Bearer ${fallback.accessToken}`);',
+  );
+});
+
 it("packages native runtime flavors explicitly", () => {
   const script = read("./package-scriptc.ts");
   expect(script).toContain("t3-native");

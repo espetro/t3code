@@ -9,7 +9,12 @@ import * as NodePath from "node:path";
 
 import { ensureFallback, fallbackActive, proxyHttp, proxyWebSocketUpgrade } from "./fallback.ts";
 import { SCHEMA_SNAPSHOT_SQL } from "./schemaSnapshot.ts";
-import { hasNativeSession, issueNativeSession } from "./sessionFile.ts";
+import {
+  findNativeSession,
+  hasNativeSession,
+  issueNativeAccessToken,
+  issueNativeSession,
+} from "./sessionFile.ts";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const SUBSCRIBE_THREAD = "orchestration.subscribeThread";
@@ -107,6 +112,276 @@ const hasNativeAccess = (options: NativeRuntimeOptions, token: string): boolean 
 
 const desktopReadinessProof = (secret: string, challenge: string): string =>
   hmacHex(secret, `t3-desktop-readiness:${challenge}`);
+
+const NATIVE_AUTH_SCOPES = [
+  "orchestration:read",
+  "orchestration:operate",
+  "settings:write",
+  "providers:manage",
+  "environment:maintain",
+  "preview:operate",
+  "diagnostics:read",
+  "terminal:read",
+  "terminal:operate",
+  "source-control:write",
+  "filesystem:read",
+  "filesystem:write",
+  "relay:read",
+  "access:read",
+  "access:write",
+  "relay:write",
+] as const;
+
+const environmentIdPath = (baseDir: string) => NodePath.join(baseDir, "userdata", "environment-id");
+
+const nativeEnvironmentId = (baseDir: string): string => {
+  NodeFS.mkdirSync(NodePath.dirname(environmentIdPath(baseDir)), { recursive: true });
+  try {
+    const existing = NodeFS.readFileSync(environmentIdPath(baseDir), "utf8").trim();
+    if (existing.length > 0) return existing;
+  } catch {
+    // Create it below.
+  }
+  const created = NodeCrypto.randomUUID();
+  try {
+    NodeFS.writeFileSync(environmentIdPath(baseDir), `${created}\n`, { flag: "wx" });
+    return created;
+  } catch {
+    return NodeFS.readFileSync(environmentIdPath(baseDir), "utf8").trim();
+  }
+};
+
+const nativeSessionCookieName = (options: NativeRuntimeOptions): string => {
+  if (options.desktopBootstrapToken !== undefined)
+    return `t3_session_${String(options.publicPort)}`;
+  const instanceHash = NodeCrypto.createHash("sha256")
+    .update(NodePath.join(options.baseDir, "userdata"))
+    .digest("hex")
+    .slice(0, 12);
+  return `t3_session_${String(options.publicPort)}_${instanceHash}`;
+};
+
+const nativeAuthDescriptor = (options: NativeRuntimeOptions) => {
+  const desktop = options.desktopBootstrapToken !== undefined;
+  return {
+    policy: desktop ? "desktop-managed-local" : "loopback-browser",
+    bootstrapMethods: desktop ? ["desktop-bootstrap"] : ["one-time-token"],
+    sessionMethods: ["browser-session-cookie", "bearer-access-token", "dpop-access-token"],
+    sessionCookieName: nativeSessionCookieName(options),
+    serverUpdateScope: "environment:maintain",
+  };
+};
+
+const nativeEnvironmentDescriptor = (options: NativeRuntimeOptions) => ({
+  environmentId: nativeEnvironmentId(options.baseDir),
+  label: NodePath.basename(process.cwd()) || "T3 Code",
+  platform: {
+    os:
+      process.platform === "darwin"
+        ? "darwin"
+        : process.platform === "linux"
+          ? "linux"
+          : process.platform === "win32"
+            ? "windows"
+            : "unknown",
+    arch: process.arch === "arm64" ? "arm64" : process.arch === "x64" ? "x64" : "other",
+  },
+  serverVersion: "0.1.13",
+  orchestrationProtocolVersion: 2,
+  capabilities: {
+    repositoryIdentity: true,
+    connectionProbe: true,
+    attachmentUploads: true,
+    accessTokenRenewal: true,
+    questionAttachments: true,
+    fileAttachments: { maxUploadBytes: 100 * 1024 * 1024 },
+    pullRequests: true,
+    pullRequestChecks: true,
+    issues: true,
+    linkedThreadRefreshes: true,
+    issueLinkedThreads: true,
+    issueTrackerAccounts: true,
+    sideChats: true,
+    vcsBranchStatus: true,
+    inlineMessageContext: true,
+    requiredWorktreeBootstrap: true,
+    threadSettlement: true,
+    threadAutoSettlement: true,
+    storageCleanup: true,
+    storageCleanupRun: true,
+    databaseStorage: true,
+    otlpEndpointCheck: true,
+    secretSourceCheck: true,
+    projectWorktreeCleanup: true,
+    settledWorktreeCleanup: true,
+    worktreesDirectory: true,
+    threadAutoSettlementScope: true,
+    threadRestartContinuation: true,
+    projectSettingsOverrides: true,
+    projectProviderInstanceOverrides: true,
+    threadSnooze: true,
+    threadForceStop: true,
+    environmentThemes: true,
+    usageLimitSources: true,
+    providerWorkspaceSnapshotsOnDemand: true,
+    modelCatalogRefresh: true,
+    usagePriceOverrides: true,
+    usageModelAliases: true,
+    threadPinning: true,
+    threadPinReorder: true,
+    shellThreadFamilies: true,
+    shellOlderSettled: true,
+    agentFeedback: true,
+  },
+});
+
+const cookieToken = (header: string | undefined, name: string): string => {
+  if (header === undefined) return "";
+  for (const part of header.split(";")) {
+    const separator = part.indexOf("=");
+    if (separator < 0) continue;
+    if (part.slice(0, separator).trim() === name) return part.slice(separator + 1).trim();
+  }
+  return "";
+};
+
+const readRequestBody = (request: NodeHttp.IncomingMessage): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const chunks: Array<Buffer> = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.once("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    request.once("error", reject);
+  });
+
+const sendAuthInvalid = (response: NodeHttp.ServerResponse) => {
+  sendHttp(
+    response,
+    401,
+    JSON.stringify({
+      _tag: "EnvironmentAuthInvalidError",
+      code: "auth_invalid",
+      reason: "invalid_credential",
+      traceId: `native:${NodeCrypto.randomBytes(8).toString("hex")}`,
+    }),
+    "application/json",
+  );
+};
+
+const handleTokenExchange = async (
+  request: NodeHttp.IncomingMessage,
+  response: NodeHttp.ServerResponse,
+  options: NativeRuntimeOptions,
+): Promise<void> => {
+  // DPoP is proof-of-possession cryptography; keep it on the compatibility server
+  // until the native implementation validates the proof instead of ignoring it.
+  if (typeof request.headers.dpop === "string") {
+    proxyWhenReady(request, response, options);
+    return;
+  }
+  const body = await readRequestBody(request);
+  const form = new URLSearchParams(body);
+  const subjectToken = form.get("subject_token") ?? "";
+  if (
+    form.get("grant_type") !== "urn:ietf:params:oauth:grant-type:token-exchange" ||
+    form.get("requested_token_type") !== "urn:ietf:params:oauth:token-type:access_token" ||
+    !hasNativeAccess(options, subjectToken)
+  ) {
+    sendAuthInvalid(response);
+    return;
+  }
+  const issued = issueNativeAccessToken(options.baseDir);
+  const requestedScope = form.get("scope");
+  sendHttp(
+    response,
+    200,
+    JSON.stringify({
+      access_token: issued.token,
+      issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+      token_type: "Bearer",
+      expires_in: issued.expiresIn,
+      scope:
+        requestedScope !== null && requestedScope.trim().length > 0
+          ? requestedScope
+          : NATIVE_AUTH_SCOPES.join(" "),
+    }),
+    "application/json",
+  );
+};
+
+const handleBrowserSession = async (
+  request: NodeHttp.IncomingMessage,
+  response: NodeHttp.ServerResponse,
+  options: NativeRuntimeOptions,
+): Promise<void> => {
+  const body = await readRequestBody(request);
+  let credential = "";
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (typeof parsed === "object" && parsed !== null) {
+      const value = Reflect.get(parsed, "credential");
+      if (typeof value === "string") credential = value;
+    }
+  } catch {
+    // Invalid JSON is an invalid credential below.
+  }
+  if (!hasNativeAccess(options, credential)) {
+    sendAuthInvalid(response);
+    return;
+  }
+  const issued = issueNativeAccessToken(options.baseDir, 30 * 24 * 60 * 60);
+  const expiresAt = new Date(Date.now() + issued.expiresIn * 1000);
+  const payload = JSON.stringify({
+    authenticated: true,
+    scopes: NATIVE_AUTH_SCOPES,
+    permissions: NATIVE_AUTH_SCOPES,
+    sessionMethod: "browser-session-cookie",
+    expiresAt: expiresAt.toISOString(),
+  });
+  response.writeHead(200, {
+    "content-type": "application/json",
+    "content-length": String(Buffer.byteLength(payload)),
+    "set-cookie": `${nativeSessionCookieName(options)}=${issued.token}; Path=/; HttpOnly; SameSite=Lax; Expires=${expiresAt.toUTCString()}`,
+  });
+  response.end(payload);
+};
+
+const handleAuthSession = (
+  request: NodeHttp.IncomingMessage,
+  response: NodeHttp.ServerResponse,
+  options: NativeRuntimeOptions,
+) => {
+  const authorization =
+    typeof request.headers.authorization === "string" ? request.headers.authorization : undefined;
+  const bearer = bearerToken(authorization);
+  const cookie = cookieToken(
+    typeof request.headers.cookie === "string" ? request.headers.cookie : undefined,
+    nativeSessionCookieName(options),
+  );
+  const token = bearer.length > 0 ? bearer : cookie;
+  const auth = nativeAuthDescriptor(options);
+  if (!hasNativeAccess(options, token)) {
+    sendHttp(response, 200, JSON.stringify({ authenticated: false, auth }), "application/json");
+    return;
+  }
+  const stored = findNativeSession(options.baseDir, token);
+  const sessionMethod = bearer.length > 0 ? "bearer-access-token" : "browser-session-cookie";
+  sendHttp(
+    response,
+    200,
+    JSON.stringify({
+      authenticated: true,
+      auth,
+      scopes: NATIVE_AUTH_SCOPES,
+      permissions: NATIVE_AUTH_SCOPES,
+      sessionMethod,
+      sessionId: NodeCrypto.createHash("sha256").update(token).digest("hex"),
+      ...(stored?.expiresAt === undefined
+        ? {}
+        : { expiresAt: new Date(stored.expiresAt).toISOString() }),
+    }),
+    "application/json",
+  );
+};
 
 const sqlitePath = (baseDir: string) => NodePath.join(baseDir, "userdata", "statev2.sqlite");
 
@@ -626,6 +901,41 @@ export const listenLean = (options: {
   };
   const server = NodeHttp.createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    if (request.method === "GET" && url.pathname === "/.well-known/t3/environment") {
+      sendHttp(
+        response,
+        200,
+        JSON.stringify(nativeEnvironmentDescriptor(runtimeOptions)),
+        "application/json",
+      );
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/api/auth/session") {
+      handleAuthSession(request, response, runtimeOptions);
+      return;
+    }
+    if (request.method === "POST" && url.pathname === "/api/auth/browser-session") {
+      void handleBrowserSession(request, response, runtimeOptions).catch((error: unknown) => {
+        sendHttp(
+          response,
+          500,
+          error instanceof Error ? error.message : String(error),
+          "text/plain; charset=utf-8",
+        );
+      });
+      return;
+    }
+    if (request.method === "POST" && url.pathname === "/oauth/token") {
+      void handleTokenExchange(request, response, runtimeOptions).catch((error: unknown) => {
+        sendHttp(
+          response,
+          500,
+          error instanceof Error ? error.message : String(error),
+          "text/plain; charset=utf-8",
+        );
+      });
+      return;
+    }
     if (request.method === "GET" && url.pathname === "/.well-known/t3/desktop-readiness") {
       const challenge = url.searchParams.get("challenge") ?? "";
       if (
@@ -662,7 +972,12 @@ export const listenLean = (options: {
           ? request.headers.authorization
           : undefined,
       );
-      if (!hasNativeAccess(runtimeOptions, token)) {
+      const cookie = cookieToken(
+        typeof request.headers.cookie === "string" ? request.headers.cookie : undefined,
+        nativeSessionCookieName(runtimeOptions),
+      );
+      const accessToken = token.length > 0 ? token : cookie;
+      if (!hasNativeAccess(runtimeOptions, accessToken)) {
         sendHttp(response, 401, "unauthorized", "text/plain; charset=utf-8");
         return;
       }
