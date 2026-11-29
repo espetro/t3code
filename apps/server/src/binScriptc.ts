@@ -44,6 +44,16 @@ const serveFlags = (args: ReadonlyArray<string>): ServeFlags => ({
   ...(positionalArgs(args)[0] === undefined ? {} : { projectPath: positionalArgs(args)[0] }),
 });
 
+const NATIVE_SERVE_FLAGS = new Set(["--base-dir", "--host", "--port"]);
+
+const canRunNatively = (args: ReadonlyArray<string>): boolean => {
+  for (const arg of args) {
+    if (!arg.startsWith("-")) continue;
+    if (!NATIVE_SERVE_FLAGS.has(arg)) return false;
+  }
+  return true;
+};
+
 const delegate = (args: ReadonlyArray<string>): Promise<number> =>
   new Promise((resolve, reject) => {
     const bin = NodePath.join(NodePath.dirname(process.execPath), "bin.mjs");
@@ -76,10 +86,11 @@ const main = async () => {
   const commandArgs = args[0] === "serve" || args[0] === "start" ? args.slice(1) : args;
   const command = args[0] ?? "";
   if (
-    args.length > 0 &&
-    command !== "serve" &&
-    command !== "start" &&
-    command.startsWith("--") === false
+    (args.length > 0 &&
+      command !== "serve" &&
+      command !== "start" &&
+      command.startsWith("--") === false) ||
+    !canRunNatively(commandArgs)
   ) {
     process.exitCode = await delegate(args);
     return;
