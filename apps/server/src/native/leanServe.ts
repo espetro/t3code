@@ -2176,6 +2176,22 @@ export const runLeanServe = async (options: {
     server.once("error", reject);
     server.listen(options.port, options.host, () => resolve());
   });
+  NodeFS.mkdirSync(NodePath.join(options.baseDir, "userdata"), { recursive: true });
+  NodeFS.writeFileSync(
+    NodePath.join(options.baseDir, "userdata", "server-runtime.json"),
+    `${JSON.stringify({
+      version: 1,
+      pid: process.pid,
+      host: options.host,
+      port: options.port,
+      origin: `http://${options.host}:${String(options.port)}`,
+      startedAt: new Date().toISOString(),
+      serverVersion: "0.1.13",
+      managedPolicy: null,
+      ownerId: nativeEnvironmentId(options.baseDir),
+    })}
+`,
+  );
   if (options.desktopTelemetryControlFd !== undefined) {
     try {
       NodeFS.writeSync(
