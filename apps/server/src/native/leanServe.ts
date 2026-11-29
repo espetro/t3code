@@ -38,6 +38,17 @@ interface Subscription {
   afterSequence: number;
 }
 
+interface ShellSubscription {
+  readonly socket: NodeNet.Socket;
+  readonly requestId: unknown;
+  afterSequence: number;
+}
+
+interface NativeShellState {
+  readonly sequence: number;
+  readonly projects: Array<Record<string, unknown>>;
+}
+
 interface EventRow {
   readonly sequence: number;
   readonly event_id: string;
@@ -59,6 +70,7 @@ interface WrittenEvent {
 }
 
 const subscriptions: Array<Subscription> = [];
+const shellSubscriptions: Array<ShellSubscription> = [];
 const nativeTickets = new Map<string, number>();
 const fallbackTickets = new Set<string>();
 
@@ -419,6 +431,96 @@ const hasShellState = (baseDir: string): boolean =>
   countRows(baseDir, "orchestration_events") > 0 ||
   countRows(baseDir, "orchestration_v2_events") > 0 ||
   countRows(baseDir, "projection_projects") > 0;
+
+const nativeShellStatePath = (baseDir: string) =>
+  NodePath.join(baseDir, "userdata", "native-shell.json");
+
+const readNativeShellState = (baseDir: string): NativeShellState => {
+  const file = nativeShellStatePath(baseDir);
+  try {
+    const parsed = JSON.parse(NodeFS.readFileSync(file, "utf8")) as unknown;
+    if (typeof parsed === "object" && parsed !== null) {
+      const projects = Reflect.get(parsed, "projects");
+      return {
+        sequence: Number(Reflect.get(parsed, "sequence") ?? 0),
+        projects: Array.isArray(projects) ? (projects as Array<Record<string, unknown>>) : [],
+      };
+    }
+  } catch {
+    // Missing or malformed state starts empty; the next mutation rewrites it atomically enough
+    // for the single-process native host.
+  }
+  return { sequence: 0, projects: [] };
+};
+
+const writeNativeShellState = (baseDir: string, state: NativeShellState) => {
+  NodeFS.mkdirSync(NodePath.dirname(nativeShellStatePath(baseDir)), { recursive: true });
+  NodeFS.writeFileSync(nativeShellStatePath(baseDir), JSON.stringify(state));
+};
+
+const nativeShellSnapshot = (baseDir: string) => {
+  const state = readNativeShellState(baseDir);
+  return {
+    schemaVersion: 2,
+    snapshotSequence: state.sequence,
+    threads: [],
+    archivedThreads: [],
+    projects: state.projects,
+    olderSettled: {
+      before: new Date().toISOString(),
+      asOfSequence: state.sequence,
+      counts: [],
+    },
+    projectIdentities: "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+  };
+};
+
+const nativeVcsNoRepoSnapshot = () => ({
+  _tag: "snapshot",
+  local: {
+    isRepo: false,
+    hasPrimaryRemote: false,
+    isDefaultRef: false,
+    refName: null,
+    hasWorkingTreeChanges: false,
+    workingTree: { files: [], insertions: 0, deletions: 0 },
+  },
+  remote: null,
+});
+
+const ensureNativeScratchProject = (baseDir: string): string => {
+  const workspaceRoot = NodePath.join(baseDir, "scratch");
+  NodeFS.mkdirSync(workspaceRoot, { recursive: true });
+  const state = readNativeShellState(baseDir);
+  for (const project of state.projects) {
+    if (Reflect.get(project, "workspaceRoot") === workspaceRoot) {
+      return String(Reflect.get(project, "id"));
+    }
+  }
+  const now = new Date().toISOString();
+  const projectId = NodeCrypto.randomUUID();
+  const project = {
+    id: projectId,
+    title: "No project",
+    workspaceRoot,
+    repositoryIdentity: null,
+    defaultModelSelection: null,
+    projectIcon: { kind: "lucide", name: "message-square-dashed", color: "gray" },
+    scripts: [],
+    createdAt: now,
+    updatedAt: now,
+  };
+  const next = { sequence: state.sequence + 1, projects: [...state.projects, project] };
+  writeNativeShellState(baseDir, next);
+  for (const subscription of shellSubscriptions) {
+    if (next.sequence <= subscription.afterSequence) continue;
+    subscription.afterSequence = next.sequence;
+    sendChunk(subscription.socket, subscription.requestId, [
+      { kind: "project.updated", sequence: next.sequence, project },
+    ]);
+  }
+  return projectId;
+};
 
 const emptyShellSnapshot = () => ({
   schemaVersion: 2,
@@ -817,6 +919,9 @@ const removeSocketSubscriptions = (socket: NodeNet.Socket) => {
   for (let index = subscriptions.length - 1; index >= 0; index--) {
     if (subscriptions[index]?.socket === socket) subscriptions.splice(index, 1);
   }
+  for (let index = shellSubscriptions.length - 1; index >= 0; index--) {
+    if (shellSubscriptions[index]?.socket === socket) shellSubscriptions.splice(index, 1);
+  }
 };
 
 const publishWrittenEvents = (threadId: string, written: ReadonlyArray<WrittenEvent>) => {
@@ -1036,7 +1141,75 @@ const handleRpcMessage = (
       closeForFallback(socket, options, ticket);
       return;
     }
-    sendChunk(socket, requestId, [{ kind: "synchronized" }]);
+    const snapshot = nativeShellSnapshot(options.baseDir);
+    const afterSequence = Number(payload.afterSequence ?? snapshot.snapshotSequence);
+    if (payload.afterSequence === undefined || afterSequence < snapshot.snapshotSequence) {
+      sendChunk(socket, requestId, [{ kind: "snapshot", snapshot }]);
+    }
+    if (payload.requestCompletionMarker === true) {
+      sendChunk(socket, requestId, [{ kind: "synchronized" }]);
+    }
+    shellSubscriptions.push({ socket, requestId, afterSequence });
+    return;
+  }
+  if (method === "projects.ensureScratch") {
+    sendSuccess(socket, requestId, { projectId: ensureNativeScratchProject(options.baseDir) });
+    return;
+  }
+  if (method === "projects.readFile") {
+    const cwd = String(payload.cwd ?? "");
+    const relativePath = String(payload.relativePath ?? "");
+    const resolved = NodePath.isAbsolute(relativePath)
+      ? relativePath
+      : NodePath.resolve(cwd, relativePath);
+    if (!NodePath.isAbsolute(relativePath)) {
+      const root = NodePath.resolve(cwd);
+      if (resolved !== root && !resolved.startsWith(`${root}${NodePath.sep}`)) {
+        sendFailure(socket, requestId, "Workspace path escapes the project root.");
+        return;
+      }
+    }
+    try {
+      const contents = NodeFS.readFileSync(resolved, "utf8");
+      sendSuccess(socket, requestId, {
+        relativePath,
+        contents,
+        byteLength: Buffer.byteLength(contents),
+        truncated: false,
+        exists: true,
+      });
+    } catch {
+      if (payload.allowMissing === true) {
+        sendSuccess(socket, requestId, {
+          relativePath,
+          contents: "",
+          byteLength: 0,
+          truncated: false,
+          exists: false,
+        });
+      } else {
+        sendFailure(socket, requestId, "Failed to read workspace file.");
+      }
+    }
+    return;
+  }
+  if (method === "subscribeTerminalMetadata") {
+    sendChunk(socket, requestId, [{ type: "snapshot", terminals: [] }]);
+    return;
+  }
+  if (method === "preview.list") {
+    sendSuccess(socket, requestId, {
+      sessions: [],
+      serverEpoch: nativeEnvironmentId(options.baseDir),
+      revision: 0,
+    });
+    return;
+  }
+  if (method === "subscribePreviewEvents") {
+    return;
+  }
+  if (method === "subscribeVcsStatus") {
+    sendChunk(socket, requestId, [nativeVcsNoRepoSnapshot()]);
     return;
   }
   if (method === "subscribeProjectClones") {
@@ -1282,7 +1455,12 @@ export const listenLean = (options: {
         return;
       }
       if (!hasShellState(runtimeOptions.baseDir)) {
-        sendHttp(response, 200, JSON.stringify(emptyShellSnapshot()), "application/json");
+        sendHttp(
+          response,
+          200,
+          JSON.stringify(nativeShellSnapshot(runtimeOptions.baseDir)),
+          "application/json",
+        );
         return;
       }
     }

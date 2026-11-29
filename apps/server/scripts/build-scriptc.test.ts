@@ -79,6 +79,11 @@ it("serves native browser bootstrap auth and trusts fallback only behind the fro
   expect(leanServe).toContain("subscribeDeviceState");
   expect(leanServe).toContain("subscribeProjectClones");
   expect(leanServe).toContain("subscribeAuthAccess");
+  expect(leanServe).toContain("projects.ensureScratch");
+  expect(leanServe).toContain("projects.readFile");
+  expect(leanServe).toContain("subscribeTerminalMetadata");
+  expect(leanServe).toContain("subscribeVcsStatus");
+  expect(leanServe).toContain("native-shell.json");
   expect(leanServe).toContain("agentSessions.scan");
   expect(leanServe).toContain("/api/observability/v1/traces");
 
