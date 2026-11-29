@@ -85,6 +85,14 @@ it("serves native browser bootstrap auth and trusts fallback only behind the fro
   expect(leanServe).toContain("subscribeVcsStatus");
   expect(leanServe).toContain("native-shell.json");
   expect(leanServe).toContain("agentSessions.scan");
+  expect(leanServe).toContain("server.getProviderRuntimeModeLimits");
+  expect(leanServe).toContain("orchestration.launchThread");
+  expect(leanServe).toContain("orchestration.getThreadProjection");
+  expect(leanServe).toContain("orchestration.getArchivedShellSnapshot");
+  expect(leanServe).toContain("subscribeDiscoveredLocalServers");
+  expect(leanServe).toContain("scheduledTasks.subscribe");
+  expect(leanServe).toContain("nativeThreadProjection");
+  expect(leanServe).toContain("devReplay");
   expect(leanServe).toContain("/api/observability/v1/traces");
 
   const defaultConfig = read("../src/native/defaultServerConfig.ts");

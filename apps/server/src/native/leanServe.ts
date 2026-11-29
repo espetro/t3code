@@ -44,9 +44,18 @@ interface ShellSubscription {
   afterSequence: number;
 }
 
+interface NativeThreadRecord {
+  readonly thread: Record<string, unknown>;
+  readonly runs: Array<Record<string, unknown>>;
+  readonly messages: Array<Record<string, unknown>>;
+  readonly turnItems: Array<Record<string, unknown>>;
+  readonly events: Array<{ readonly sequence: number; readonly event: Record<string, unknown> }>;
+}
+
 interface NativeShellState {
   readonly sequence: number;
   readonly projects: Array<Record<string, unknown>>;
+  readonly threads: Array<NativeThreadRecord>;
 }
 
 interface EventRow {
@@ -441,16 +450,18 @@ const readNativeShellState = (baseDir: string): NativeShellState => {
     const parsed = JSON.parse(NodeFS.readFileSync(file, "utf8")) as unknown;
     if (typeof parsed === "object" && parsed !== null) {
       const projects = Reflect.get(parsed, "projects");
+      const threads = Reflect.get(parsed, "threads");
       return {
         sequence: Number(Reflect.get(parsed, "sequence") ?? 0),
         projects: Array.isArray(projects) ? (projects as Array<Record<string, unknown>>) : [],
+        threads: Array.isArray(threads) ? (threads as Array<NativeThreadRecord>) : [],
       };
     }
   } catch {
     // Missing or malformed state starts empty; the next mutation rewrites it atomically enough
     // for the single-process native host.
   }
-  return { sequence: 0, projects: [] };
+  return { sequence: 0, projects: [], threads: [] };
 };
 
 const writeNativeShellState = (baseDir: string, state: NativeShellState) => {
@@ -463,7 +474,13 @@ const nativeShellSnapshot = (baseDir: string) => {
   return {
     schemaVersion: 2,
     snapshotSequence: state.sequence,
-    threads: [],
+    threads: state.threads
+      .filter(
+        (record) =>
+          Reflect.get(record.thread, "archivedAt") === null &&
+          Reflect.get(record.thread, "deletedAt") === null,
+      )
+      .map(nativeThreadShell),
     archivedThreads: [],
     projects: state.projects,
     olderSettled: {
@@ -474,6 +491,135 @@ const nativeShellSnapshot = (baseDir: string) => {
     projectIdentities: "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
   };
 };
+
+const nativeThreadShell = (record: NativeThreadRecord): Record<string, unknown> => {
+  const thread = record.thread;
+  return {
+    ...thread,
+    latestRunId: Reflect.get(thread, "latestRunId") ?? null,
+    activeRunId: Reflect.get(thread, "activeRunId") ?? null,
+    status: Reflect.get(thread, "status") ?? "idle",
+    pendingRuntimeRequest: null,
+    latestVisibleMessage: Reflect.get(thread, "latestVisibleMessage") ?? null,
+    latestUserMessageAt: Reflect.get(thread, "latestUserMessageAt") ?? null,
+    hasActionableProposedPlan: false,
+    itemCount: record.turnItems.length,
+    visibleItemCount: record.turnItems.length,
+  };
+};
+
+const nativeThreadProjection = (record: NativeThreadRecord) => ({
+  thread: record.thread,
+  runs: record.runs,
+  attempts: [],
+  nodes: [],
+  subagents: [],
+  providerSessions: [],
+  providerThreads: [],
+  providerTurns: [],
+  runtimeRequests: [],
+  messages: record.messages,
+  plans: [],
+  turnItems: record.turnItems,
+  checkpointScopes: [],
+  checkpoints: [],
+  contextHandoffs: [],
+  contextTransfers: [],
+  visibleTurnItems: record.turnItems.map((item, index) => ({
+    position: index,
+    visibility: "local",
+    sourceThreadId: Reflect.get(item, "threadId"),
+    sourceItemId: Reflect.get(item, "id"),
+    item,
+  })),
+  updatedAt: Reflect.get(record.thread, "updatedAt") ?? new Date().toISOString(),
+});
+
+const publishNativeThreadEvents = (
+  threadId: string,
+  written: ReadonlyArray<{ readonly sequence: number; readonly event: Record<string, unknown> }>,
+) => {
+  for (const subscription of subscriptions) {
+    if (subscription.threadId !== threadId) continue;
+    const items = written
+      .filter((row) => row.sequence > subscription.afterSequence)
+      .map((row) => ({ kind: "event" as const, sequence: row.sequence, event: row.event }));
+    if (items.length === 0) continue;
+    const last = written[written.length - 1];
+    if (last !== undefined)
+      subscription.afterSequence = Math.max(subscription.afterSequence, last.sequence);
+    sendChunk(subscription.socket, subscription.requestId, items);
+  }
+};
+
+const publishNativeShellThread = (
+  sequence: number,
+  record: NativeThreadRecord,
+  location: "active" | "archive" = "active",
+) => {
+  for (const subscription of shellSubscriptions) {
+    if (sequence <= subscription.afterSequence) continue;
+    subscription.afterSequence = sequence;
+    sendChunk(subscription.socket, subscription.requestId, [
+      { kind: "thread.updated", sequence, location, thread: nativeThreadShell(record) },
+    ]);
+  }
+};
+
+const findNativeThread = (
+  state: NativeShellState,
+  threadId: string,
+): NativeThreadRecord | undefined =>
+  state.threads.find((record) => Reflect.get(record.thread, "id") === threadId);
+
+const appendNativeThreadEvents = (
+  baseDir: string,
+  state: NativeShellState,
+  record: NativeThreadRecord,
+  events: ReadonlyArray<{ readonly type: string; readonly payload: unknown }>,
+): number => {
+  let sequence = state.sequence;
+  const written: Array<{ sequence: number; event: Record<string, unknown> }> = [];
+  for (const input of events) {
+    sequence += 1;
+    const event = {
+      id: NodeCrypto.randomUUID(),
+      threadId: String(Reflect.get(record.thread, "id")),
+      type: input.type,
+      occurredAt: new Date().toISOString(),
+      payload: input.payload,
+    };
+    record.events.push({ sequence, event });
+    written.push({ sequence, event });
+  }
+  const next = { ...state, sequence };
+  writeNativeShellState(baseDir, next);
+  publishNativeThreadEvents(String(Reflect.get(record.thread, "id")), written);
+  return sequence;
+};
+
+const nativeTurnItemBase = (
+  id: string,
+  threadId: string,
+  runId: string,
+  ordinal: number,
+  now: string,
+) => ({
+  id,
+  threadId,
+  runId,
+  nodeId: null,
+  providerThreadId: null,
+  providerTurnId: null,
+  nativeItemRef: null,
+  parentItemId: null,
+  ordinal,
+  status: "completed",
+  title: null,
+  startedAt: now,
+  completedAt: now,
+  updatedAt: now,
+});
 
 const nativeVcsNoRepoSnapshot = () => ({
   _tag: "snapshot",
@@ -510,7 +656,7 @@ const ensureNativeScratchProject = (baseDir: string): string => {
     createdAt: now,
     updatedAt: now,
   };
-  const next = { sequence: state.sequence + 1, projects: [...state.projects, project] };
+  const next = { ...state, sequence: state.sequence + 1, projects: [...state.projects, project] };
   writeNativeShellState(baseDir, next);
   for (const subscription of shellSubscriptions) {
     if (next.sequence <= subscription.afterSequence) continue;
@@ -718,6 +864,53 @@ const nativeServerConfig = (options: NativeRuntimeOptions): Record<string, unkno
   Reflect.set(config, "scratchWorkspaceRoot", NodePath.join(options.baseDir, "scratch"));
   Reflect.set(config, "newProjectsRoot", NodePath.join(options.baseDir, "projects"));
   Reflect.set(config, "serverTime", now);
+  const providers = Reflect.get(config, "providers");
+  if (
+    Array.isArray(providers) &&
+    !providers.some((provider) => Reflect.get(provider, "instanceId") === "devReplay")
+  ) {
+    providers.unshift({
+      instanceId: "devReplay",
+      driver: "acpRegistry",
+      displayName: "Replay (dev)",
+      showInteractionModeToggle: false,
+      reportsContextWindow: false,
+      supportedRuntimeModes: ["full-access"],
+      enabled: true,
+      installed: true,
+      version: "native",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: now,
+      models: [
+        {
+          slug: "replay",
+          name: "Replay",
+          isCustom: false,
+          isDefault: true,
+          capabilities: null,
+        },
+      ],
+      slashCommands: [],
+      skills: [],
+    });
+  }
+  const settings = Reflect.get(config, "settings");
+  if (typeof settings === "object" && settings !== null) {
+    const instances = Reflect.get(settings, "providerInstances");
+    if (
+      typeof instances === "object" &&
+      instances !== null &&
+      Reflect.get(instances, "devReplay") === undefined
+    ) {
+      Reflect.set(instances, "devReplay", {
+        driver: "acpRegistry",
+        displayName: "Replay (dev)",
+        enabled: true,
+        config: { source: "local" },
+      });
+    }
+  }
   replaceCheckedAt(config, now);
   return config;
 };
@@ -956,24 +1149,36 @@ const handleSubscribe = (
 ) => {
   const threadId = String(payload.threadId ?? "");
   const afterSequence = Number(payload.afterSequence ?? 0);
-  try {
-    const rows = queryEvents(baseDir, threadId, afterSequence);
-    for (let offset = 0; offset < rows.length; offset += 100) {
-      sendChunk(socket, requestId, rows.slice(offset, offset + 100).map(eventForWire));
-    }
-    if (payload.requestCompletionMarker === true) {
-      sendChunk(socket, requestId, [{ kind: "synchronized" }]);
-    }
-    const last = rows[rows.length - 1];
-    subscriptions.push({
-      socket,
-      requestId,
-      threadId,
-      afterSequence: Math.max(afterSequence, last?.sequence ?? 0),
-    });
-  } catch (error) {
-    sendFailure(socket, requestId, error instanceof Error ? error.message : String(error));
+  const state = readNativeShellState(baseDir);
+  const record = findNativeThread(state, threadId);
+  if (record === undefined) {
+    sendFailure(socket, requestId, "Thread not found.");
+    return;
   }
+  if (payload.afterSequence === undefined || afterSequence < state.sequence) {
+    sendChunk(socket, requestId, [
+      {
+        kind: "snapshot",
+        snapshotSequence: state.sequence,
+        projection: nativeThreadProjection(record),
+      },
+    ]);
+  } else {
+    const rows = record.events.filter((row) => row.sequence > afterSequence);
+    for (let offset = 0; offset < rows.length; offset += 100) {
+      sendChunk(
+        socket,
+        requestId,
+        rows
+          .slice(offset, offset + 100)
+          .map((row) => ({ kind: "event", sequence: row.sequence, event: row.event })),
+      );
+    }
+  }
+  if (payload.requestCompletionMarker === true) {
+    sendChunk(socket, requestId, [{ kind: "synchronized" }]);
+  }
+  subscriptions.push({ socket, requestId, threadId, afterSequence: state.sequence });
 };
 
 const nowIso = () => new Date().toISOString();
@@ -1055,26 +1260,376 @@ const handleDispatch = (
   requestId: unknown,
   payload: Record<string, unknown>,
 ) => {
-  if (payload.type !== "message.dispatch") {
+  if (
+    payload.type !== "thread.create" &&
+    payload.type !== "message.dispatch" &&
+    payload.type !== "thread.visit"
+  ) {
     closeForFallback(socket, options, ticket);
     return;
   }
   try {
+    const state = readNativeShellState(options.baseDir);
+    const now = new Date().toISOString();
+    if (payload.type === "thread.visit") {
+      const record = findNativeThread(state, String(payload.threadId ?? ""));
+      if (record === undefined) {
+        sendFailure(socket, requestId, "Thread not found.");
+        return;
+      }
+      if (typeof payload.visitedAt === "string")
+        Reflect.set(record.thread, "lastVisitedAt", payload.visitedAt);
+      const sequence = appendNativeThreadEvents(options.baseDir, state, record, [
+        { type: "thread.updated", payload: record.thread },
+      ]);
+      publishNativeShellThread(sequence, record);
+      sendSuccess(socket, requestId, { sequence });
+      return;
+    }
+    if (payload.type === "thread.create") {
+      const threadId = String(payload.threadId ?? NodeCrypto.randomUUID());
+      const projectId = String(payload.projectId ?? "");
+      const modelSelection = (
+        typeof payload.modelSelection === "object" && payload.modelSelection !== null
+          ? payload.modelSelection
+          : { instanceId: "devReplay", model: "replay" }
+      ) as Record<string, unknown>;
+      const title = String(payload.title ?? "New thread");
+      const thread: Record<string, unknown> = {
+        createdBy: payload.createdBy ?? "user",
+        creationSource: payload.creationSource ?? "web",
+        id: threadId,
+        projectId,
+        title,
+        providerInstanceId: Reflect.get(modelSelection, "instanceId") ?? "devReplay",
+        modelSelection,
+        runtimeMode: payload.runtimeMode ?? "full-access",
+        interactionMode: payload.interactionMode ?? "default",
+        branch: payload.branch ?? null,
+        worktreePath: payload.worktreePath ?? null,
+        activeProviderThreadId: null,
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        forkedFrom: null,
+        latestRunId: null,
+        activeRunId: null,
+        status: "idle",
+        latestVisibleMessage: null,
+        latestUserMessageAt: null,
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+        deletedAt: null,
+      };
+      const record: NativeThreadRecord = {
+        thread,
+        runs: [],
+        messages: [],
+        turnItems: [],
+        events: [],
+      };
+      state.threads.push(record);
+      const sequence = appendNativeThreadEvents(options.baseDir, state, record, [
+        { type: "thread.created", payload: thread },
+      ]);
+      publishNativeShellThread(sequence, record);
+      sendSuccess(socket, requestId, { sequence });
+      return;
+    }
+
     const threadId = String(payload.threadId ?? "");
-    const commandId = String(
-      payload.commandId ?? `command:${NodeCrypto.randomBytes(8).toString("hex")}`,
-    );
-    const messageId = String(
-      payload.messageId ?? `message:${NodeCrypto.randomBytes(8).toString("hex")}`,
-    );
-    const written = appendEvents(
-      options.baseDir,
+    const record = findNativeThread(state, threadId);
+    if (record === undefined) {
+      closeForFallback(socket, options, ticket);
+      return;
+    }
+    const thread = record.thread;
+    const text = String(payload.text ?? "");
+    const messageId = String(payload.messageId ?? NodeCrypto.randomUUID());
+    const assistantMessageId = NodeCrypto.randomUUID();
+    const runId = NodeCrypto.randomUUID();
+    const modelSelection = (
+      typeof payload.modelSelection === "object" && payload.modelSelection !== null
+        ? payload.modelSelection
+        : Reflect.get(thread, "modelSelection")
+    ) as Record<string, unknown>;
+    const providerInstanceId =
+      Reflect.get(modelSelection, "instanceId") ??
+      Reflect.get(thread, "providerInstanceId") ??
+      "devReplay";
+    const attachments = Array.isArray(payload.attachments)
+      ? (payload.attachments as Array<unknown>)
+      : [];
+    const userMessage = {
+      createdBy: payload.createdBy ?? "user",
+      creationSource: payload.creationSource ?? "web",
+      id: messageId,
       threadId,
-      commandId,
-      syntheticTurnEvents(threadId, messageId),
-    );
-    publishWrittenEvents(threadId, written);
-    sendSuccess(socket, requestId, { sequence: written[written.length - 1]?.sequence ?? 0 });
+      runId,
+      nodeId: null,
+      role: "user",
+      text,
+      attachments,
+      streaming: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const assistantText = `Replay (dev) received: ${text}`;
+    const assistantMessage = {
+      createdBy: "agent",
+      creationSource: "provider",
+      id: assistantMessageId,
+      threadId,
+      runId,
+      nodeId: null,
+      role: "assistant",
+      text: assistantText,
+      attachments: [],
+      streaming: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const ordinal = record.runs.length + 1;
+    const run = {
+      id: runId,
+      threadId,
+      ordinal,
+      providerInstanceId,
+      modelSelection,
+      providerThreadId: null,
+      userMessageId: messageId,
+      rootNodeId: null,
+      activeAttemptId: null,
+      status: "completed",
+      requestedAt: now,
+      startedAt: now,
+      completedAt: now,
+      checkpointId: null,
+      contextHandoffId: null,
+    };
+    const firstOrdinal = record.turnItems.length;
+    const userItem = {
+      ...nativeTurnItemBase(NodeCrypto.randomUUID(), threadId, runId, firstOrdinal, now),
+      createdBy: payload.createdBy ?? "user",
+      creationSource: payload.creationSource ?? "web",
+      type: "user_message",
+      messageId,
+      inputIntent: "turn_start",
+      text,
+      attachments,
+    };
+    const assistantItem = {
+      ...nativeTurnItemBase(NodeCrypto.randomUUID(), threadId, runId, firstOrdinal + 1, now),
+      type: "assistant_message",
+      phase: "final_answer",
+      messageId: assistantMessageId,
+      text: assistantText,
+      streaming: false,
+    };
+    record.messages.push(userMessage, assistantMessage);
+    record.runs.push(run);
+    record.turnItems.push(userItem, assistantItem);
+    Reflect.set(thread, "updatedAt", now);
+    Reflect.set(thread, "latestRunId", runId);
+    Reflect.set(thread, "activeRunId", null);
+    Reflect.set(thread, "status", "completed");
+    Reflect.set(thread, "latestVisibleMessage", {
+      id: assistantMessageId,
+      role: "assistant",
+      text: assistantText,
+      updatedAt: now,
+    });
+    Reflect.set(thread, "latestUserMessageAt", now);
+    const titleSeed = payload.titleSeed;
+    if (typeof titleSeed === "string" && titleSeed.length > 0)
+      Reflect.set(thread, "title", titleSeed);
+    const sequence = appendNativeThreadEvents(options.baseDir, state, record, [
+      { type: "message.updated", payload: userMessage },
+      {
+        type: "run.created",
+        payload: { ...run, status: "running", completedAt: null },
+      },
+      { type: "turn-item.updated", payload: userItem },
+      { type: "message.updated", payload: assistantMessage },
+      { type: "turn-item.updated", payload: assistantItem },
+      { type: "run.updated", payload: run },
+    ]);
+    publishNativeShellThread(sequence, record);
+    sendSuccess(socket, requestId, { sequence });
+  } catch (error) {
+    sendFailure(socket, requestId, error instanceof Error ? error.message : String(error));
+  }
+};
+
+const handleLaunchThread = (
+  socket: NodeNet.Socket,
+  options: NativeRuntimeOptions,
+  requestId: unknown,
+  payload: Record<string, unknown>,
+) => {
+  try {
+    const state = readNativeShellState(options.baseDir);
+    const now = new Date().toISOString();
+    const threadId = String(payload.threadId ?? NodeCrypto.randomUUID());
+    const modelSelection = (
+      typeof payload.modelSelection === "object" && payload.modelSelection !== null
+        ? payload.modelSelection
+        : { instanceId: "devReplay", model: "replay" }
+    ) as Record<string, unknown>;
+    const workspace = (
+      typeof payload.workspaceStrategy === "object" && payload.workspaceStrategy !== null
+        ? payload.workspaceStrategy
+        : {}
+    ) as Record<string, unknown>;
+    const title = String(payload.title ?? "New thread");
+    const thread: Record<string, unknown> = {
+      createdBy: "user",
+      creationSource: payload.creationSource ?? "web",
+      id: threadId,
+      projectId: String(payload.projectId ?? ""),
+      title,
+      providerInstanceId: Reflect.get(modelSelection, "instanceId") ?? "devReplay",
+      modelSelection,
+      runtimeMode: payload.runtimeMode ?? "full-access",
+      interactionMode: payload.interactionMode ?? "default",
+      branch: Reflect.get(workspace, "branch") ?? null,
+      worktreePath: Reflect.get(workspace, "worktreePath") ?? null,
+      activeProviderThreadId: null,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+      forkedFrom: null,
+      latestRunId: null,
+      activeRunId: null,
+      status: "idle",
+      latestVisibleMessage: null,
+      latestUserMessageAt: null,
+      createdAt: now,
+      updatedAt: now,
+      archivedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      lastVisitedAt: null,
+      deletedAt: null,
+    };
+    const record: NativeThreadRecord = {
+      thread,
+      runs: [],
+      messages: [],
+      turnItems: [],
+      events: [],
+    };
+    state.threads.push(record);
+    const events: Array<{ type: string; payload: unknown }> = [
+      { type: "thread.created", payload: thread },
+    ];
+    const initial = (
+      typeof payload.initialMessage === "object" && payload.initialMessage !== null
+        ? payload.initialMessage
+        : undefined
+    ) as Record<string, unknown> | undefined;
+    if (initial !== undefined) {
+      const text = String(Reflect.get(initial, "text") ?? "");
+      const messageId = String(Reflect.get(initial, "messageId") ?? NodeCrypto.randomUUID());
+      const assistantMessageId = NodeCrypto.randomUUID();
+      const runId = NodeCrypto.randomUUID();
+      const attachments = Array.isArray(Reflect.get(initial, "attachments"))
+        ? (Reflect.get(initial, "attachments") as Array<unknown>)
+        : [];
+      const providerInstanceId = Reflect.get(modelSelection, "instanceId") ?? "devReplay";
+      const userMessage = {
+        createdBy: "user",
+        creationSource: payload.creationSource ?? "web",
+        id: messageId,
+        threadId,
+        runId,
+        nodeId: null,
+        role: "user",
+        text,
+        attachments,
+        streaming: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const assistantText = `Replay (dev) received: ${text}`;
+      const assistantMessage = {
+        createdBy: "agent",
+        creationSource: "provider",
+        id: assistantMessageId,
+        threadId,
+        runId,
+        nodeId: null,
+        role: "assistant",
+        text: assistantText,
+        attachments: [],
+        streaming: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const run = {
+        id: runId,
+        threadId,
+        ordinal: 1,
+        providerInstanceId,
+        modelSelection,
+        providerThreadId: null,
+        userMessageId: messageId,
+        rootNodeId: null,
+        activeAttemptId: null,
+        status: "completed",
+        requestedAt: now,
+        startedAt: now,
+        completedAt: now,
+        checkpointId: null,
+        contextHandoffId: null,
+      };
+      const userItem = {
+        ...nativeTurnItemBase(NodeCrypto.randomUUID(), threadId, runId, 0, now),
+        createdBy: "user",
+        creationSource: payload.creationSource ?? "web",
+        type: "user_message",
+        messageId,
+        inputIntent: "turn_start",
+        text,
+        attachments,
+      };
+      const assistantItem = {
+        ...nativeTurnItemBase(NodeCrypto.randomUUID(), threadId, runId, 1, now),
+        type: "assistant_message",
+        phase: "final_answer",
+        messageId: assistantMessageId,
+        text: assistantText,
+        streaming: false,
+      };
+      record.messages.push(userMessage, assistantMessage);
+      record.runs.push(run);
+      record.turnItems.push(userItem, assistantItem);
+      Reflect.set(thread, "latestRunId", runId);
+      Reflect.set(thread, "status", "completed");
+      Reflect.set(thread, "latestVisibleMessage", {
+        id: assistantMessageId,
+        role: "assistant",
+        text: assistantText,
+        updatedAt: now,
+      });
+      Reflect.set(thread, "latestUserMessageAt", now);
+      events.push(
+        { type: "message.updated", payload: userMessage },
+        { type: "run.created", payload: { ...run, status: "running", completedAt: null } },
+        { type: "turn-item.updated", payload: userItem },
+        { type: "message.updated", payload: assistantMessage },
+        { type: "turn-item.updated", payload: assistantItem },
+        { type: "run.updated", payload: run },
+      );
+    }
+    const sequence = appendNativeThreadEvents(options.baseDir, state, record, events);
+    publishNativeShellThread(sequence, record);
+    sendSuccess(socket, requestId, {
+      threadId,
+      projection: nativeThreadProjection(record),
+      resumed: false,
+      sequence,
+    });
   } catch (error) {
     sendFailure(socket, requestId, error instanceof Error ? error.message : String(error));
   }
@@ -1220,8 +1775,13 @@ const handleRpcMessage = (
     sendChunk(socket, requestId, [nativeAuthAccessSnapshot()]);
     return;
   }
+  if (method === "server.getProviderRuntimeModeLimits") {
+    sendSuccess(socket, requestId, { limits: [] });
+    return;
+  }
   if (method === "server.refreshProviders") {
-    if (typeof payload.instanceId === "string" || typeof payload.cwd === "string") {
+    const instanceId = Reflect.get(payload, "instanceId");
+    if (typeof instanceId === "string" && instanceId !== "devReplay") {
       closeForFallback(socket, options, ticket);
       return;
     }
@@ -1235,6 +1795,31 @@ const handleRpcMessage = (
   }
   if (method === "preview.reportProfiles" || method === "server.reportClientActivity") {
     sendSuccess(socket, requestId, null);
+    return;
+  }
+  if (method === "orchestration.getArchivedShellSnapshot") {
+    sendSuccess(socket, requestId, { projects: [], threads: [] });
+    return;
+  }
+  if (method === "subscribeDiscoveredLocalServers") {
+    sendChunk(socket, requestId, [{ servers: [], scannedAt: new Date().toISOString() }]);
+    return;
+  }
+  if (method === "scheduledTasks.subscribe") {
+    sendChunk(socket, requestId, [{ tasks: [], timeZone: "UTC" }]);
+    return;
+  }
+  if (method === "orchestration.getThreadProjection") {
+    const record = findNativeThread(
+      readNativeShellState(options.baseDir),
+      String(payload.threadId ?? ""),
+    );
+    if (record === undefined) sendFailure(socket, requestId, "Thread not found.");
+    else sendSuccess(socket, requestId, nativeThreadProjection(record));
+    return;
+  }
+  if (method === "orchestration.launchThread") {
+    handleLaunchThread(socket, options, requestId, payload);
     return;
   }
   if (method === DISPATCH_COMMAND) {
