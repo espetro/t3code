@@ -6,12 +6,15 @@ import * as Layer from "effect/Layer";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as NodeFileSystem from "./NodeFileSystem.ts";
 import * as NodePath from "./NodePath.ts";
+import * as NodeStdio from "./NodeStdio.ts";
 import * as NodeTerminal from "./NodeTerminal.ts";
+export { runMain } from "./NodeRuntime.ts";
 
 export const layerNativeServices = Layer.mergeAll(
   NodeFileSystem.layer,
   NodePath.layer,
   NodeTerminal.layer,
+  NodeStdio.layer,
 );
 
 export const layerNativeCrypto = SecureRandom.layerWebCrypto;

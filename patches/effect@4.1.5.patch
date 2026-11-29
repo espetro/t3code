@@ -4183,3 +4183,16 @@ diff --git a/dist/crypto/internal/md5.js b/dist/crypto/internal/md5.js
  })();
  const blockLen = 64;
  const outputLen = 16;
+diff --git a/dist/internal/effect.js b/dist/internal/effect.js
+index 0000000..0000000 100644
+--- a/dist/internal/effect.js
++++ b/dist/internal/effect.js
+@@ -331,6 +331,6 @@
+     return undefined;
+   }
+ })();
+-const captureAsyncContext = () => AsyncResource === undefined ? undefined : new AsyncResource("effect/Fiber");
++const captureAsyncContext = () => { if (AsyncResource === undefined) return undefined; try { return new AsyncResource("effect/Fiber"); } catch { return undefined; } };
+ /** @internal */
+ export const getCurrentFiber = () => globalThis[currentFiberTypeId];
+ /** @internal */
