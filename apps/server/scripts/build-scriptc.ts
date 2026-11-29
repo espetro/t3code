@@ -387,7 +387,14 @@ async function main(): Promise<number> {
           SCRIPTC_INCR_LOWERING: process.env.SCRIPTC_INCR_LOWERING ?? "1",
           SCRIPTC_LIBNODE:
             process.env.SCRIPTC_LIBNODE ??
-            `${process.env.HOME ?? ""}/.nvm/versions/node/v24.13.1/lib/node_modules/@scriptc/libnode-linux-x64-gnu`,
+            NodePath.join(
+              NodePath.dirname(process.execPath),
+              "..",
+              "lib",
+              "node_modules",
+              "@scriptc",
+              "libnode-linux-x64-gnu",
+            ),
         },
       },
     );
