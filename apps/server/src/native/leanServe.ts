@@ -1263,7 +1263,11 @@ const handleDispatch = (
   if (
     payload.type !== "thread.create" &&
     payload.type !== "message.dispatch" &&
-    payload.type !== "thread.visit"
+    payload.type !== "thread.visit" &&
+    payload.type !== "thread.settle" &&
+    payload.type !== "thread.unsettle" &&
+    payload.type !== "thread.archive" &&
+    payload.type !== "thread.unarchive"
   ) {
     closeForFallback(socket, options, ticket);
     return;
@@ -1280,9 +1284,50 @@ const handleDispatch = (
       if (typeof payload.visitedAt === "string")
         Reflect.set(record.thread, "lastVisitedAt", payload.visitedAt);
       const sequence = appendNativeThreadEvents(options.baseDir, state, record, [
-        { type: "thread.updated", payload: record.thread },
+        { type: "thread.visited", payload: record.thread },
       ]);
       publishNativeShellThread(sequence, record);
+      sendSuccess(socket, requestId, { sequence });
+      return;
+    }
+    if (
+      payload.type === "thread.settle" ||
+      payload.type === "thread.unsettle" ||
+      payload.type === "thread.archive" ||
+      payload.type === "thread.unarchive"
+    ) {
+      const record = findNativeThread(state, String(payload.threadId ?? ""));
+      if (record === undefined) {
+        sendFailure(socket, requestId, "Thread not found.");
+        return;
+      }
+      const type = payload.type;
+      const location = type === "thread.archive" ? "archive" : "active";
+      if (type === "thread.settle") {
+        Reflect.set(record.thread, "settledOverride", "settled");
+        Reflect.set(record.thread, "settledAt", payload.settledAt ?? now);
+      } else if (type === "thread.unsettle") {
+        Reflect.set(record.thread, "settledOverride", "active");
+        Reflect.set(record.thread, "settledAt", null);
+        Reflect.set(record.thread, "unsettledAt", now);
+      } else if (type === "thread.archive") {
+        Reflect.set(record.thread, "archivedAt", now);
+      } else {
+        Reflect.set(record.thread, "archivedAt", null);
+      }
+      Reflect.set(record.thread, "updatedAt", now);
+      const eventType =
+        type === "thread.settle"
+          ? "thread.settled"
+          : type === "thread.unsettle"
+            ? "thread.unsettled"
+            : type === "thread.archive"
+              ? "thread.archived"
+              : "thread.unarchived";
+      const sequence = appendNativeThreadEvents(options.baseDir, state, record, [
+        { type: eventType, payload: record.thread },
+      ]);
+      publishNativeShellThread(sequence, record, location);
       sendSuccess(socket, requestId, { sequence });
       return;
     }

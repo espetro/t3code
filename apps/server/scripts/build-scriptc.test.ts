@@ -100,6 +100,8 @@ it("serves native browser bootstrap auth and trusts fallback only behind the fro
   expect(leanServe).toContain("nativeThreadProjection");
   expect(leanServe).toContain("message.dispatch");
   expect(leanServe).toContain("thread.visit");
+  expect(leanServe).toContain("thread.settle");
+  expect(leanServe).toContain("thread.archive");
   expect(leanServe).toContain("devReplay");
   expect(leanServe).toContain("/api/observability/v1/traces");
 
