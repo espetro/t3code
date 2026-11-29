@@ -43,3 +43,10 @@ it("keeps the native entry graph small and lazy", () => {
   expect(leanServe).toContain("./sqliteShims.d.ts");
   expect(leanServe).not.toContain("@t3tools/contracts");
 });
+it("packages native runtime flavors explicitly", () => {
+  const script = read("./package-scriptc.ts");
+  expect(script).toContain("t3-native");
+  expect(script).toContain("standalone");
+  expect(script).toContain("system-node");
+  expect(script).toContain("T3_NATIVE_FALLBACK_NODE");
+});
