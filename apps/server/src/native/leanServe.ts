@@ -2517,7 +2517,9 @@ const staticRoots = (): ReadonlyArray<string> =>
 // tarball once and serve it from the cache afterwards.
 const ensureLazyClientAssets = async (baseDir: string): Promise<void> => {
   if (staticRoots().length > 0) return;
-  const url = process.env.T3_CLIENT_URL ?? "";
+  const url =
+    process.env.T3_CLIENT_URL ??
+    "https://github.com/espetro/t3code/releases/download/scriptc-native/client-dist.tar.gz";
   const cacheDir = NodePath.join(baseDir, "client-cache");
   const finalDir = NodePath.join(cacheDir, "current");
   const markerPath = NodePath.join(finalDir, ".url");
