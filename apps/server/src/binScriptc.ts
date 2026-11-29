@@ -10,11 +10,27 @@ interface ServeFlags {
   readonly baseDir: string;
   readonly host: string;
   readonly port: number;
+  readonly projectPath?: string;
 }
 
 const valueAfter = (args: ReadonlyArray<string>, name: string): string | undefined => {
   const index = args.indexOf(name);
   return index >= 0 ? args[index + 1] : undefined;
+};
+
+const positionalArgs = (args: ReadonlyArray<string>): ReadonlyArray<string> => {
+  const flagsWithValues = new Set(["--base-dir", "--host", "--port"]);
+  const positional: Array<string> = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === undefined) continue;
+    if (flagsWithValues.has(arg)) {
+      index++;
+      continue;
+    }
+    if (!arg.startsWith("-")) positional.push(arg);
+  }
+  return positional;
 };
 
 const serveFlags = (args: ReadonlyArray<string>): ServeFlags => ({
@@ -25,6 +41,7 @@ const serveFlags = (args: ReadonlyArray<string>): ServeFlags => ({
       : process.env.T3CODE_HOME),
   host: valueAfter(args, "--host") ?? "127.0.0.1",
   port: Number(valueAfter(args, "--port") ?? "13773"),
+  ...(positionalArgs(args)[0] === undefined ? {} : { projectPath: positionalArgs(args)[0] }),
 });
 
 const delegate = (args: ReadonlyArray<string>): Promise<number> =>

@@ -18,6 +18,7 @@ const DISPATCH_COMMAND = "orchestration.dispatchCommand";
 interface NativeRuntimeOptions {
   readonly baseDir: string;
   readonly publicPort: number;
+  readonly projectPath?: string;
 }
 
 interface Subscription {
@@ -528,11 +529,13 @@ export const listenLean = (options: {
   readonly baseDir: string;
   readonly host: string;
   readonly port: number;
+  readonly projectPath?: string;
 }) => {
   initializeSchema(options.baseDir);
   const runtimeOptions: NativeRuntimeOptions = {
     baseDir: options.baseDir,
     publicPort: options.port,
+    ...(options.projectPath === undefined ? {} : { projectPath: options.projectPath }),
   };
   const server = NodeHttp.createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
@@ -542,14 +545,6 @@ export const listenLean = (options: {
       !url.pathname.startsWith("/.well-known/") &&
       !url.pathname.startsWith("/oauth/")
     ) {
-      const userAgent = request.headers["user-agent"];
-      if (
-        NodePath.extname(url.pathname) === "" &&
-        typeof userAgent === "string" &&
-        /mozilla|chromium|safari/i.test(userAgent)
-      ) {
-        void ensureFallback(runtimeOptions).catch(() => {});
-      }
       if (serveStatic(response, url.pathname)) return;
       if (url.pathname === "/pair") {
         sendHttp(response, 200, "<!doctype html><title>pair</title>", "text/html; charset=utf-8");
@@ -619,6 +614,7 @@ export const runLeanServe = async (options: {
   readonly baseDir: string;
   readonly host: string;
   readonly port: number;
+  readonly projectPath?: string;
 }) => {
   const token = issueNativeSession(options.baseDir);
   const server = listenLean(options);

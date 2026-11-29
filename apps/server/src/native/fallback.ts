@@ -83,6 +83,7 @@ export const fallbackActive = (): boolean => running !== undefined || starting !
 export async function ensureFallback(options: {
   readonly baseDir: string;
   readonly publicPort: number;
+  readonly projectPath?: string;
 }): Promise<FallbackRunning> {
   if (running !== undefined) {
     const current = running;
@@ -109,6 +110,7 @@ export async function ensureFallback(options: {
         "127.0.0.1",
         "--dev-url",
         `http://127.0.0.1:${String(options.publicPort)}`,
+        ...(options.projectPath === undefined ? [] : [options.projectPath]),
       ],
       {
         cwd: NodePath.dirname(bin),
