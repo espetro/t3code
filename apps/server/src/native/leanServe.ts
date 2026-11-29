@@ -445,6 +445,9 @@ const hasShellState = (baseDir: string): boolean =>
 const nativeShellStatePath = (baseDir: string) =>
   NodePath.join(baseDir, "userdata", "native-shell.json");
 
+const nativeShellJournalPath = (baseDir: string) =>
+  NodePath.join(baseDir, "userdata", "native-shell-journal.jsonl");
+
 const nativeShellStateCache: Record<string, NativeShellState | undefined> = {};
 const nativeShellPendingWrites: Record<string, NativeShellState | undefined> = {};
 const nativeShellWriteTimers: Record<string, ReturnType<typeof setTimeout> | undefined> = {};
@@ -456,6 +459,23 @@ const flushNativeShellState = (baseDir: string) => {
   delete nativeShellPendingWrites[baseDir];
   NodeFS.mkdirSync(NodePath.dirname(nativeShellStatePath(baseDir)), { recursive: true });
   NodeFS.writeFileSync(nativeShellStatePath(baseDir), JSON.stringify(pending));
+  // The snapshot now covers every journaled mutation. Both writes are synchronous and
+  // back-to-back, so no mutation can interleave and lose its journal entry. The cached
+  // descriptor keeps its position across truncation, so it is reopened for the next write.
+  try {
+    const openFd = nativeShellJournalFds[baseDir];
+    if (openFd !== undefined) {
+      try {
+        NodeFS.closeSync(openFd);
+      } catch {
+        // Already closed.
+      }
+      delete nativeShellJournalFds[baseDir];
+    }
+    NodeFS.writeFileSync(nativeShellJournalPath(baseDir), "");
+  } catch {
+    // A missing journal directory is recreated by the next journaled mutation.
+  }
 };
 
 const flushAllNativeShellStates = () => {
@@ -479,20 +499,227 @@ const readNativeShellState = (baseDir: string): NativeShellState => {
         threads: Array.isArray(threads) ? (threads as Array<NativeThreadRecord>) : [],
       };
       nativeShellStateCache[baseDir] = state;
+      replayNativeShellJournal(baseDir, state);
       return state;
     }
   } catch {
     // Missing or malformed state starts empty; the next mutation rewrites it atomically enough
     // for the single-process native host.
   }
-  const empty = { sequence: 0, projects: [], threads: [] };
+  const empty: NativeShellState = { sequence: 0, projects: [], threads: [] };
   nativeShellStateCache[baseDir] = empty;
+  replayNativeShellJournal(baseDir, empty);
   return empty;
+};
+
+// The journal is the durability frontier: every mutation is appended synchronously before
+// the mutation is visible to clients, while the full snapshot write stays debounced. Entries
+// are incremental - the batch's events plus a fixed set of mutable thread fields - so the
+// write cost stays constant as threads grow. On startup the snapshot loads first and journal
+// entries past its sequence re-apply.
+const NATIVE_THREAD_PATCH_KEYS: ReadonlyArray<string> = [
+  "title",
+  "status",
+  "activeRunId",
+  "latestRunId",
+  "latestVisibleMessage",
+  "latestUserMessageAt",
+  "updatedAt",
+  "settledOverride",
+  "settledAt",
+  "unsettledAt",
+  "archivedAt",
+  "deletedAt",
+  "pinnedAt",
+  "pinOrderKey",
+  "snoozedUntil",
+  "snoozedAt",
+  "lastVisitedAt",
+];
+
+const nativeThreadPatch = (thread: Record<string, unknown>): Record<string, unknown> => {
+  const patch: Record<string, unknown> = {};
+  for (const key of NATIVE_THREAD_PATCH_KEYS) {
+    if (key in thread) patch[key] = Reflect.get(thread, key);
+  }
+  return patch;
+};
+
+const upsertById = (
+  rows: Array<Record<string, unknown>>,
+  value: Record<string, unknown>,
+) => {
+  const id = Reflect.get(value, "id");
+  const index = rows.findIndex((row) => Reflect.get(row, "id") === id);
+  if (index >= 0) rows[index] = value;
+  else rows.push(value);
+};
+
+const applyNativeJournalEvent = (
+  state: NativeShellState,
+  threadId: string,
+  sequence: number,
+  event: Record<string, unknown>,
+) => {
+  const type = String(Reflect.get(event, "type") ?? "");
+  const payload = Reflect.get(event, "payload");
+  if (type === "thread.created" && typeof payload === "object" && payload !== null) {
+    if (findNativeThread(state, threadId) === undefined) {
+      state.threads.push({
+        thread: payload as Record<string, unknown>,
+        runs: [],
+        messages: [],
+        turnItems: [],
+        events: [],
+      });
+    }
+  }
+  const record = findNativeThread(state, threadId);
+  if (record === undefined) return;
+  if (typeof payload === "object" && payload !== null) {
+    const row = payload as Record<string, unknown>;
+    if (type === "message.updated") upsertById(record.messages, row);
+    else if (type === "run.created" || type === "run.updated") upsertById(record.runs, row);
+    else if (type === "turn-item.updated") upsertById(record.turnItems, row);
+    else if (type.startsWith("thread.")) Reflect.set(record, "thread", { ...record.thread, ...row });
+  }
+  record.events.push({ sequence, event });
+};
+
+const replayNativeShellJournal = (baseDir: string, state: NativeShellState) => {
+  let lines: ReadonlyArray<string>;
+  try {
+    lines = NodeFS.readFileSync(nativeShellJournalPath(baseDir), "utf8").split("\n");
+  } catch {
+    return;
+  }
+  for (const line of lines) {
+    if (line.length === 0) continue;
+    let entry: unknown;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      // A truncated final line is the expected outcome of a crash mid-append.
+      continue;
+    }
+    if (typeof entry !== "object" || entry === null) continue;
+    const sequence = Number(Reflect.get(entry, "sequence") ?? 0);
+    if (sequence <= 0) continue;
+    const threadId = String(Reflect.get(entry, "threadId") ?? "");
+    const rows = Reflect.get(entry, "events");
+    if (Array.isArray(rows)) {
+      for (const row of rows as Array<Record<string, unknown>>) {
+        const event = Reflect.get(row, "event");
+        const eventSequence = Number(Reflect.get(row, "sequence") ?? sequence);
+        if (typeof event === "object" && event !== null) {
+          applyNativeJournalEvent(state, threadId, eventSequence, event as Record<string, unknown>);
+        }
+      }
+    }
+    const patch = Reflect.get(entry, "threadPatch");
+    if (typeof patch === "object" && patch !== null) {
+      const record = findNativeThread(state, threadId);
+      if (record !== undefined) {
+        for (const key of Object.keys(patch as Record<string, unknown>)) {
+          Reflect.set(record.thread, key, Reflect.get(patch, key));
+        }
+      }
+    }
+    const project = Reflect.get(entry, "project");
+    if (typeof project === "object" && project !== null) {
+      const id = Reflect.get(project, "id");
+      const index = state.projects.findIndex((candidate) => Reflect.get(candidate, "id") === id);
+      if (index >= 0) state.projects[index] = project as Record<string, unknown>;
+      else state.projects.push(project as Record<string, unknown>);
+    }
+    if (sequence > state.sequence) Reflect.set(state, "sequence", sequence);
+  }
+  // Turns whose completion died with the process can never finish; mark them interrupted so
+  // threads do not reload stuck in a running state.
+  for (const record of state.threads) {
+    if (Reflect.get(record.thread, "activeRunId") === null) continue;
+    for (const run of record.runs) {
+      if (Reflect.get(run, "status") === "running" || Reflect.get(run, "status") === "queued") {
+        Reflect.set(run, "status", "error");
+        Reflect.set(run, "completedAt", new Date().toISOString());
+      }
+    }
+    Reflect.set(record.thread, "activeRunId", null);
+    if (Reflect.get(record.thread, "status") === "running") {
+      Reflect.set(record.thread, "status", "error");
+    }
+  }
+};
+
+const nativeShellJournalFds: Record<string, number | undefined> = {};
+
+const nativeShellJournalWrite = (baseDir: string, line: string) => {
+  const path = nativeShellJournalPath(baseDir);
+  let fd = nativeShellJournalFds[baseDir];
+  if (fd === undefined) {
+    fd = NodeFS.openSync(path, "a");
+    nativeShellJournalFds[baseDir] = fd;
+  }
+  try {
+    NodeFS.writeSync(fd, line);
+  } catch {
+    // The journal position may be wrong after a truncation retry; reopen once.
+    try {
+      NodeFS.closeSync(fd);
+    } catch {
+      // Already closed.
+    }
+    delete nativeShellJournalFds[baseDir];
+    const reopened = NodeFS.openSync(path, "a");
+    nativeShellJournalFds[baseDir] = reopened;
+    NodeFS.writeSync(reopened, line);
+  }
+};
+
+const journalNativeShellMutation = (
+  baseDir: string,
+  sequence: number,
+  mutation: {
+    readonly thread?: NativeThreadRecord;
+    readonly threadId?: string;
+    readonly events?: ReadonlyArray<{ readonly sequence: number; readonly event: Record<string, unknown> }>;
+    readonly project?: Record<string, unknown>;
+  },
+) => {
+  try {
+    NodeFS.mkdirSync(NodePath.dirname(nativeShellJournalPath(baseDir)), { recursive: true });
+    const entry: Record<string, unknown> = { sequence };
+    if (mutation.threadId !== undefined) entry.threadId = mutation.threadId;
+    if (mutation.events !== undefined) entry.events = mutation.events;
+    if (mutation.thread !== undefined) {
+      entry.threadId = Reflect.get(mutation.thread.thread, "id");
+      entry.threadPatch = nativeThreadPatch(mutation.thread.thread);
+    }
+    if (mutation.project !== undefined) entry.project = mutation.project;
+    nativeShellJournalWrite(baseDir, `${JSON.stringify(entry)}\n`);
+  } catch {
+    // Journal failure degrades to the debounced snapshot rather than losing the mutation.
+  }
 };
 
 const nativeProjectionJsonCache: Record<string, string | undefined> = {};
 
-const writeNativeShellState = (baseDir: string, state: NativeShellState) => {
+const writeNativeShellState = (
+  baseDir: string,
+  state: NativeShellState,
+  mutation?: {
+    readonly thread?: NativeThreadRecord;
+    readonly threadId?: string;
+    readonly events?: ReadonlyArray<{
+      readonly sequence: number;
+      readonly event: Record<string, unknown>;
+    }>;
+    readonly project?: Record<string, unknown>;
+  },
+) => {
+  if (mutation !== undefined && state.sequence > 0) {
+    journalNativeShellMutation(baseDir, state.sequence, mutation);
+  }
   nativeShellStateCache[baseDir] = state;
   nativeShellPendingWrites[baseDir] = state;
   for (const key of Object.keys(nativeProjectionJsonCache)) {
@@ -641,8 +868,12 @@ const appendNativeThreadEvents = (
     record.events.push({ sequence, event });
     written.push({ sequence, event });
   }
-  const next = { ...state, sequence };
-  writeNativeShellState(baseDir, next);
+  const next: NativeShellState = { ...state, sequence };
+  writeNativeShellState(baseDir, next, {
+    thread: record,
+    threadId: String(Reflect.get(record.thread, "id")),
+    events: written,
+  });
   publishNativeThreadEvents(String(Reflect.get(record.thread, "id")), written);
   return sequence;
 };
@@ -705,8 +936,12 @@ const ensureNativeScratchProject = (baseDir: string): string => {
     createdAt: now,
     updatedAt: now,
   };
-  const next = { ...state, sequence: state.sequence + 1, projects: [...state.projects, project] };
-  writeNativeShellState(baseDir, next);
+  const next: NativeShellState = {
+    ...state,
+    sequence: state.sequence + 1,
+    projects: [...state.projects, project],
+  };
+  writeNativeShellState(baseDir, next, { project });
   for (const subscription of shellSubscriptions) {
     if (next.sequence <= subscription.afterSequence) continue;
     subscription.afterSequence = next.sequence;
