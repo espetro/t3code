@@ -57,6 +57,7 @@ it("accepts desktop bootstrap launches without delegating to Node", () => {
 
   const binScriptc = read("../src/binScriptc.ts");
   expect(binScriptc).toContain("runNativePair");
+  expect(binScriptc).toContain("renderTerminalQrCode");
   expect(binScriptc).toContain("server-runtime.json");
 
   const fallback = read("../src/native/fallback.ts");

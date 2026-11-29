@@ -4,6 +4,8 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { QrCode } from "@t3tools/shared/qrCode";
+
 import { issueNativeSession } from "./native/sessionFile.ts";
 import { runLeanServe } from "./native/leanServe.ts";
 
@@ -121,6 +123,24 @@ const delegate = (args: ReadonlyArray<string>): Promise<number> =>
     child.once("exit", (code) => resolve(code ?? 1));
   });
 
+const renderTerminalQrCode = (value: string, margin = 2): string => {
+  const ecc = QrCode.Ecc;
+  const qrCode = QrCode.encodeText(value, ecc.MEDIUM);
+  const rows: Array<string> = [];
+  const isDark = (x: number, y: number): boolean =>
+    x >= 0 && x < qrCode.size && y >= 0 && y < qrCode.size && qrCode.getModule(x, y);
+  for (let y = -margin; y < qrCode.size + margin; y += 2) {
+    let row = "";
+    for (let x = -margin; x < qrCode.size + margin; x += 1) {
+      const top = isDark(x, y);
+      const bottom = isDark(x, y + 1);
+      row += top ? (bottom ? "█" : "▀") : bottom ? "▄" : " ";
+    }
+    rows.push(row);
+  }
+  return rows.join("\n");
+};
+
 const runNativePair = (args: ReadonlyArray<string>): number => {
   const baseDir = serveFlags(args).baseDir;
   const runtimePath = NodePath.join(baseDir, "userdata", "server-runtime.json");
@@ -141,7 +161,7 @@ const runNativePair = (args: ReadonlyArray<string>): number => {
   const pairingUrl = `${origin}/pair#token=${token}`;
   const appLink = `t3code://pair?pairingUrl=${encodeURIComponent(pairingUrl)}`;
   process.stdout.write(
-    `Pairing with native server (${origin}).\n\nPairing URL: ${pairingUrl}\nToken: ${token}\nApp link: ${appLink}\n`,
+    `Pairing with native server (${origin}).\n\n${renderTerminalQrCode(pairingUrl)}\n\nPairing URL: ${pairingUrl}\nToken: ${token}\nApp link: ${appLink}\n`,
   );
   return 0;
 };
