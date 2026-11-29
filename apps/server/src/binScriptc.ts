@@ -121,6 +121,31 @@ const delegate = (args: ReadonlyArray<string>): Promise<number> =>
     child.once("exit", (code) => resolve(code ?? 1));
   });
 
+const runNativePair = (args: ReadonlyArray<string>): number => {
+  const baseDir = serveFlags(args).baseDir;
+  const runtimePath = NodePath.join(baseDir, "userdata", "server-runtime.json");
+  let origin = "";
+  try {
+    const runtime: unknown = JSON.parse(NodeFS.readFileSync(runtimePath, "utf8"));
+    const value =
+      typeof runtime === "object" && runtime !== null ? Reflect.get(runtime, "origin") : undefined;
+    if (typeof value === "string") origin = value;
+  } catch {
+    // Handled as no running server below.
+  }
+  if (origin.length === 0) {
+    process.stderr.write("No running T3 Code server found.\n");
+    return 1;
+  }
+  const token = issueNativeSession(baseDir);
+  const pairingUrl = `${origin}/pair#token=${token}`;
+  const appLink = `t3code://pair?pairingUrl=${encodeURIComponent(pairingUrl)}`;
+  process.stdout.write(
+    `Pairing with native server (${origin}).\n\nPairing URL: ${pairingUrl}\nToken: ${token}\nApp link: ${appLink}\n`,
+  );
+  return 0;
+};
+
 const main = async () => {
   const args = process.argv.slice(2);
   const bootstrapFdValue = valueAfter(args, "--bootstrap-fd");
@@ -149,7 +174,9 @@ const main = async () => {
     return;
   }
   if (args[0] === "pair") {
-    process.exitCode = await delegate(args);
+    process.exitCode = args.includes("--tailscale")
+      ? await delegate(args)
+      : runNativePair(args.slice(1));
     return;
   }
   if (args[0] === "--help" || args[0] === "-h" || args[0] === "help") {

@@ -55,6 +55,10 @@ it("accepts desktop bootstrap launches without delegating to Node", () => {
   expect(leanServe).toContain("t3-desktop-bootstrap:");
   expect(leanServe).toContain("serverReady");
 
+  const binScriptc = read("../src/binScriptc.ts");
+  expect(binScriptc).toContain("runNativePair");
+  expect(binScriptc).toContain("server-runtime.json");
+
   const fallback = read("../src/native/fallback.ts");
   expect(fallback).toContain("desktopBootstrapToken");
 });
