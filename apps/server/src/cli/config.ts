@@ -248,9 +248,16 @@ export const sharedServerCommandFlags = {
   lan: lanFlag,
 } as const;
 
+// scriptc: arrays of Option have no native representation, so this is fixed-arity
+// rather than variadic (Option.firstSomeOf over a rest array).
 const resolveOptionPrecedence = <Value>(
-  ...values: ReadonlyArray<Option.Option<Value>>
-): Option.Option<Value> => Option.firstSomeOf(values);
+  a: Option.Option<Value>,
+  b: Option.Option<Value> = Option.none(),
+  c: Option.Option<Value> = Option.none(),
+  d: Option.Option<Value> = Option.none(),
+  e: Option.Option<Value> = Option.none()
+): Option.Option<Value> =>
+  Option.isSome(a) ? a : Option.isSome(b) ? b : Option.isSome(c) ? c : Option.isSome(d) ? d : e;
 
 const loadPersistedObservabilitySettings = Effect.fn(function* (settingsPath: string) {
   const fs = yield* FileSystem.FileSystem;
