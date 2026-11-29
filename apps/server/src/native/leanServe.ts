@@ -1246,6 +1246,161 @@ const handleSubscribe = (
 
 const nowIso = () => new Date().toISOString();
 
+interface NativeAiConfig {
+  readonly apiKey: string;
+  readonly baseUrl: string;
+  readonly model: string;
+}
+
+const nativeAiConfig = (): NativeAiConfig | undefined => {
+  const apiKey = process.env.CAUCE_AI_API_KEY ?? process.env.OPENAI_API_KEY ?? "";
+  if (apiKey.length === 0) return undefined;
+  const baseUrl = (
+    process.env.CAUCE_AI_BASE_URL ??
+    process.env.OPENAI_BASE_URL ??
+    "https://api.openai.com/v1"
+  ).replace(/\/+$/, "");
+  return {
+    apiKey,
+    baseUrl,
+    model: process.env.CAUCE_AI_MODEL ?? process.env.OPENAI_MODEL ?? "gpt-4o-mini",
+  };
+};
+
+const fetchNativeAssistantText = async (
+  history: ReadonlyArray<{ readonly role: string; readonly content: string }>,
+): Promise<{ readonly text: string; readonly error: boolean }> => {
+  const config = nativeAiConfig();
+  if (config === undefined) {
+    const last = history[history.length - 1];
+    return { text: `Replay (dev) received: ${last?.content ?? ""}`, error: false };
+  }
+  try {
+    const response = await fetch(`${config.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${config.apiKey}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        model: config.model,
+        messages: [
+          {
+            role: "system",
+            content:
+              "You are a coding agent running inside T3 Code. Answer concisely and directly.",
+          },
+          ...history.map((message) => ({ role: message.role, content: message.content })),
+        ],
+      }),
+    });
+    const body: unknown = await response.json();
+    if (!response.ok) {
+      return { text: `Provider error (${String(response.status)}).`, error: true };
+    }
+    const choices = typeof body === "object" && body !== null ? Reflect.get(body, "choices") : undefined;
+    const first = Array.isArray(choices) ? (choices[0] as Record<string, unknown> | undefined) : undefined;
+    const message = first === undefined ? undefined : Reflect.get(first, "message");
+    const content =
+      typeof message === "object" && message !== null ? Reflect.get(message, "content") : undefined;
+    if (typeof content === "string" && content.length > 0) {
+      return { text: content, error: false };
+    }
+    return { text: "Provider returned an empty response.", error: true };
+  } catch (error) {
+    return {
+      text: `Provider request failed: ${error instanceof Error ? error.message : String(error)}`,
+      error: true,
+    };
+  }
+};
+
+// Turns complete asynchronously: the dispatch response carries the user message and the
+// running run, and the assistant completion lands as follow-up events. Chaining per thread
+// keeps event order correct when a follow-up is dispatched before the prior turn finishes.
+const nativeTurnChains: Record<string, Promise<void> | undefined> = {};
+
+const completeNativeAssistantTurn = async (
+  baseDir: string,
+  threadId: string,
+  runId: string,
+  assistantMessageId: string,
+  history: ReadonlyArray<{ readonly role: string; readonly content: string }>,
+): Promise<void> => {
+  const result = await fetchNativeAssistantText(history);
+  const state = readNativeShellState(baseDir);
+  const record = findNativeThread(state, threadId);
+  if (record === undefined) return;
+  const now = nowIso();
+  const thread = record.thread;
+  const run = record.runs.find((candidate) => Reflect.get(candidate, "id") === runId);
+  const assistantMessage = {
+    createdBy: "agent",
+    creationSource: "provider",
+    id: assistantMessageId,
+    threadId,
+    runId,
+    nodeId: null,
+    role: "assistant",
+    text: result.text,
+    attachments: [],
+    streaming: false,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const assistantItem = {
+    ...nativeTurnItemBase(NodeCrypto.randomUUID(), threadId, runId, record.turnItems.length, now),
+    type: "assistant_message",
+    phase: "final_answer",
+    messageId: assistantMessageId,
+    text: result.text,
+    streaming: false,
+  };
+  record.messages.push(assistantMessage);
+  record.turnItems.push(assistantItem);
+  const completedRun = {
+    ...(run ?? {}),
+    id: runId,
+    threadId,
+    status: result.error ? "error" : "completed",
+    completedAt: now,
+  };
+  if (run !== undefined) {
+    const index = record.runs.indexOf(run);
+    record.runs[index] = completedRun;
+  } else {
+    record.runs.push(completedRun);
+  }
+  Reflect.set(thread, "updatedAt", now);
+  Reflect.set(thread, "activeRunId", null);
+  Reflect.set(thread, "status", result.error ? "error" : "completed");
+  Reflect.set(thread, "latestVisibleMessage", {
+    id: assistantMessageId,
+    role: "assistant",
+    text: result.text,
+    updatedAt: now,
+  });
+  const sequence = appendNativeThreadEvents(baseDir, state, record, [
+    { type: "message.updated", payload: assistantMessage },
+    { type: "turn-item.updated", payload: assistantItem },
+    { type: "run.updated", payload: completedRun },
+  ]);
+  publishNativeShellThread(sequence, record);
+};
+
+const queueNativeAssistantTurn = (
+  baseDir: string,
+  threadId: string,
+  runId: string,
+  assistantMessageId: string,
+  history: ReadonlyArray<{ readonly role: string; readonly content: string }>,
+) => {
+  const prior = nativeTurnChains[threadId] ?? Promise.resolve();
+  nativeTurnChains[threadId] = prior
+    .then(() => completeNativeAssistantTurn(baseDir, threadId, runId, assistantMessageId, history))
+    .catch(() => undefined);
+};
+
 const syntheticTurnEvents = (threadId: string, messageId: string) => {
   const now = nowIso();
   const suffix = NodeCrypto.randomBytes(8).toString("hex");
@@ -1554,23 +1709,8 @@ const handleDispatch = (
       createdAt: now,
       updatedAt: now,
     };
-    const assistantText = `Replay (dev) received: ${text}`;
-    const assistantMessage = {
-      createdBy: "agent",
-      creationSource: "provider",
-      id: assistantMessageId,
-      threadId,
-      runId,
-      nodeId: null,
-      role: "assistant",
-      text: assistantText,
-      attachments: [],
-      streaming: false,
-      createdAt: now,
-      updatedAt: now,
-    };
     const ordinal = record.runs.length + 1;
-    const run = {
+    const run: Record<string, unknown> = {
       id: runId,
       threadId,
       ordinal,
@@ -1580,10 +1720,10 @@ const handleDispatch = (
       userMessageId: messageId,
       rootNodeId: null,
       activeAttemptId: null,
-      status: "completed",
+      status: "running",
       requestedAt: now,
       startedAt: now,
-      completedAt: now,
+      completedAt: null,
       checkpointId: null,
       contextHandoffId: null,
     };
@@ -1598,25 +1738,17 @@ const handleDispatch = (
       text,
       attachments,
     };
-    const assistantItem = {
-      ...nativeTurnItemBase(NodeCrypto.randomUUID(), threadId, runId, firstOrdinal + 1, now),
-      type: "assistant_message",
-      phase: "final_answer",
-      messageId: assistantMessageId,
-      text: assistantText,
-      streaming: false,
-    };
-    record.messages.push(userMessage, assistantMessage);
+    record.messages.push(userMessage);
     record.runs.push(run);
-    record.turnItems.push(userItem, assistantItem);
+    record.turnItems.push(userItem);
     Reflect.set(thread, "updatedAt", now);
     Reflect.set(thread, "latestRunId", runId);
-    Reflect.set(thread, "activeRunId", null);
-    Reflect.set(thread, "status", "completed");
+    Reflect.set(thread, "activeRunId", runId);
+    Reflect.set(thread, "status", "running");
     Reflect.set(thread, "latestVisibleMessage", {
-      id: assistantMessageId,
-      role: "assistant",
-      text: assistantText,
+      id: messageId,
+      role: "user",
+      text,
       updatedAt: now,
     });
     Reflect.set(thread, "latestUserMessageAt", now);
@@ -1625,17 +1757,16 @@ const handleDispatch = (
       Reflect.set(thread, "title", titleSeed);
     const sequence = appendNativeThreadEvents(options.baseDir, state, record, [
       { type: "message.updated", payload: userMessage },
-      {
-        type: "run.created",
-        payload: { ...run, status: "running", completedAt: null },
-      },
+      { type: "run.created", payload: run },
       { type: "turn-item.updated", payload: userItem },
-      { type: "message.updated", payload: assistantMessage },
-      { type: "turn-item.updated", payload: assistantItem },
-      { type: "run.updated", payload: run },
     ]);
     publishNativeShellThread(sequence, record);
     sendSuccess(socket, requestId, { sequence });
+    const history = record.messages.map((message) => ({
+      role: String(Reflect.get(message, "role") ?? "user"),
+      content: String(Reflect.get(message, "text") ?? ""),
+    }));
+    queueNativeAssistantTurn(options.baseDir, threadId, runId, assistantMessageId, history);
   } catch (error) {
     sendFailure(socket, requestId, error instanceof Error ? error.message : String(error));
   }
@@ -1701,6 +1832,7 @@ const handleLaunchThread = (
     const events: Array<{ type: string; payload: unknown }> = [
       { type: "thread.created", payload: thread },
     ];
+    let pendingAssistantTurn: { runId: string; assistantMessageId: string } | undefined;
     const initial = (
       typeof payload.initialMessage === "object" && payload.initialMessage !== null
         ? payload.initialMessage
@@ -1729,22 +1861,7 @@ const handleLaunchThread = (
         createdAt: now,
         updatedAt: now,
       };
-      const assistantText = `Replay (dev) received: ${text}`;
-      const assistantMessage = {
-        createdBy: "agent",
-        creationSource: "provider",
-        id: assistantMessageId,
-        threadId,
-        runId,
-        nodeId: null,
-        role: "assistant",
-        text: assistantText,
-        attachments: [],
-        streaming: false,
-        createdAt: now,
-        updatedAt: now,
-      };
-      const run = {
+      const run: Record<string, unknown> = {
         id: runId,
         threadId,
         ordinal: 1,
@@ -1754,10 +1871,10 @@ const handleLaunchThread = (
         userMessageId: messageId,
         rootNodeId: null,
         activeAttemptId: null,
-        status: "completed",
+        status: "running",
         requestedAt: now,
         startedAt: now,
-        completedAt: now,
+        completedAt: null,
         checkpointId: null,
         contextHandoffId: null,
       };
@@ -1771,34 +1888,25 @@ const handleLaunchThread = (
         text,
         attachments,
       };
-      const assistantItem = {
-        ...nativeTurnItemBase(NodeCrypto.randomUUID(), threadId, runId, 1, now),
-        type: "assistant_message",
-        phase: "final_answer",
-        messageId: assistantMessageId,
-        text: assistantText,
-        streaming: false,
-      };
-      record.messages.push(userMessage, assistantMessage);
+      record.messages.push(userMessage);
       record.runs.push(run);
-      record.turnItems.push(userItem, assistantItem);
+      record.turnItems.push(userItem);
       Reflect.set(thread, "latestRunId", runId);
-      Reflect.set(thread, "status", "completed");
+      Reflect.set(thread, "activeRunId", runId);
+      Reflect.set(thread, "status", "running");
       Reflect.set(thread, "latestVisibleMessage", {
-        id: assistantMessageId,
-        role: "assistant",
-        text: assistantText,
+        id: messageId,
+        role: "user",
+        text,
         updatedAt: now,
       });
       Reflect.set(thread, "latestUserMessageAt", now);
       events.push(
         { type: "message.updated", payload: userMessage },
-        { type: "run.created", payload: { ...run, status: "running", completedAt: null } },
+        { type: "run.created", payload: run },
         { type: "turn-item.updated", payload: userItem },
-        { type: "message.updated", payload: assistantMessage },
-        { type: "turn-item.updated", payload: assistantItem },
-        { type: "run.updated", payload: run },
       );
+      pendingAssistantTurn = { runId, assistantMessageId };
     }
     const sequence = appendNativeThreadEvents(options.baseDir, state, record, events);
     publishNativeShellThread(sequence, record);
@@ -1808,6 +1916,19 @@ const handleLaunchThread = (
       resumed: false,
       sequence,
     });
+    if (pendingAssistantTurn !== undefined) {
+      const history = record.messages.map((message) => ({
+        role: String(Reflect.get(message, "role") ?? "user"),
+        content: String(Reflect.get(message, "text") ?? ""),
+      }));
+      queueNativeAssistantTurn(
+        options.baseDir,
+        threadId,
+        pendingAssistantTurn.runId,
+        pendingAssistantTurn.assistantMessageId,
+        history,
+      );
+    }
   } catch (error) {
     sendFailure(socket, requestId, error instanceof Error ? error.message : String(error));
   }
