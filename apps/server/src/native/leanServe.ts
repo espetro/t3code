@@ -498,12 +498,17 @@ const staticFile = (pathname: string): string | undefined => {
 const serveStatic = (response: NodeHttp.ServerResponse, pathname: string): boolean => {
   const file = staticFile(pathname);
   if (file === undefined) return false;
-  const body = NodeFS.readFileSync(file);
+  const size = NodeFS.statSync(file).size;
   response.writeHead(200, {
     "content-type": STATIC_TYPES[NodePath.extname(file)] ?? "application/octet-stream",
-    "content-length": String(body.length),
+    "content-length": String(size),
   });
-  response.end(body);
+  const stream = NodeFS.createReadStream(file);
+  stream.on("data", (chunk: Buffer | string) => {
+    response.write(chunk);
+  });
+  stream.once("end", () => response.end());
+  stream.once("error", () => response.end());
   return true;
 };
 
