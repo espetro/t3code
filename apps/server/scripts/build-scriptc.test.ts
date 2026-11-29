@@ -89,4 +89,7 @@ it("packages native runtime flavors explicitly", () => {
   expect(script).toContain("standalone");
   expect(script).toContain("system-node");
   expect(script).toContain("T3_NATIVE_FALLBACK_NODE");
+  expect(script).toContain("tar.zst");
+  expect(script).toContain("zstdArchiveBytes");
+  expect(script).toContain("T3_PACKAGE_ZSTD");
 });

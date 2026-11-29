@@ -12,6 +12,7 @@ const includeNodeRuntime = process.env.T3_PACKAGE_NODE_RUNTIME !== "0";
 const runtimeFlavor = includeNodeRuntime ? "standalone" : "system-node";
 const packageDir = NodePath.join(distDir, `t3-native-${platform}-${runtimeFlavor}`);
 const archive = NodePath.join(distDir, `t3-native-${platform}-${runtimeFlavor}.tar.gz`);
+const zstdArchive = NodePath.join(distDir, `t3-native-${platform}-${runtimeFlavor}.tar.zst`);
 
 const copyFile = (from: string, to: string) => {
   NodeFS.mkdirSync(NodePath.dirname(to), { recursive: true });
@@ -47,6 +48,7 @@ const main = () => {
   }
   NodeFS.rmSync(packageDir, { recursive: true, force: true });
   NodeFS.rmSync(archive, { force: true });
+  NodeFS.rmSync(zstdArchive, { force: true });
   NodeFS.mkdirSync(packageDir, { recursive: true });
 
   copyFile(NodePath.join(distDir, "t3"), NodePath.join(packageDir, "t3-native"));
@@ -74,10 +76,29 @@ const main = () => {
     ["-C", distDir, "-czf", archive, NodePath.basename(packageDir)],
     { stdio: "inherit" },
   );
+  let zstdArchiveBytes: number | undefined;
+  const zstdAvailable =
+    process.env.T3_PACKAGE_ZSTD !== "0" &&
+    NodeChildProcess.spawnSync("zstd", ["--version"], { stdio: "ignore" }).status === 0;
+  if (zstdAvailable) {
+    const uncompressedTar = NodePath.join(distDir, `${NodePath.basename(packageDir)}.tar`);
+    NodeFS.rmSync(uncompressedTar, { force: true });
+    NodeChildProcess.execFileSync(
+      "tar",
+      ["-C", distDir, "-cf", uncompressedTar, NodePath.basename(packageDir)],
+      { stdio: "inherit" },
+    );
+    NodeChildProcess.execFileSync("zstd", ["-19", "-q", "-f", uncompressedTar], {
+      stdio: "inherit",
+    });
+    NodeFS.rmSync(uncompressedTar, { force: true });
+    NodeFS.renameSync(`${uncompressedTar}.zst`, zstdArchive);
+    zstdArchiveBytes = NodeFS.statSync(zstdArchive).size;
+  }
   const unpackedBytes = bytesIn(packageDir);
   const archiveBytes = NodeFS.statSync(archive).size;
   process.stdout.write(
-    `${JSON.stringify({ packageDir, archive, unpackedBytes, archiveBytes, includeNodeRuntime }, null, 2)}\n`,
+    `${JSON.stringify({ packageDir, archive, unpackedBytes, archiveBytes, zstdArchive, zstdArchiveBytes, includeNodeRuntime }, null, 2)}\n`,
   );
 };
 
