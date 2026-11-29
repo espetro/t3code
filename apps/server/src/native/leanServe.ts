@@ -444,29 +444,64 @@ const hasShellState = (baseDir: string): boolean =>
 const nativeShellStatePath = (baseDir: string) =>
   NodePath.join(baseDir, "userdata", "native-shell.json");
 
+const nativeShellStateCache: Record<string, NativeShellState | undefined> = {};
+const nativeShellPendingWrites: Record<string, NativeShellState | undefined> = {};
+const nativeShellWriteTimers: Record<string, ReturnType<typeof setTimeout> | undefined> = {};
+let nativeShellExitHookInstalled = false;
+
+const flushNativeShellState = (baseDir: string) => {
+  const pending = nativeShellPendingWrites[baseDir];
+  if (pending === undefined) return;
+  delete nativeShellPendingWrites[baseDir];
+  NodeFS.mkdirSync(NodePath.dirname(nativeShellStatePath(baseDir)), { recursive: true });
+  NodeFS.writeFileSync(nativeShellStatePath(baseDir), JSON.stringify(pending));
+};
+
+const flushAllNativeShellStates = () => {
+  for (const baseDir of Object.keys(nativeShellPendingWrites)) {
+    flushNativeShellState(baseDir);
+  }
+};
+
 const readNativeShellState = (baseDir: string): NativeShellState => {
+  const cached = nativeShellStateCache[baseDir];
+  if (cached !== undefined) return cached;
   const file = nativeShellStatePath(baseDir);
   try {
     const parsed = JSON.parse(NodeFS.readFileSync(file, "utf8")) as unknown;
     if (typeof parsed === "object" && parsed !== null) {
       const projects = Reflect.get(parsed, "projects");
       const threads = Reflect.get(parsed, "threads");
-      return {
+      const state = {
         sequence: Number(Reflect.get(parsed, "sequence") ?? 0),
         projects: Array.isArray(projects) ? (projects as Array<Record<string, unknown>>) : [],
         threads: Array.isArray(threads) ? (threads as Array<NativeThreadRecord>) : [],
       };
+      nativeShellStateCache[baseDir] = state;
+      return state;
     }
   } catch {
     // Missing or malformed state starts empty; the next mutation rewrites it atomically enough
     // for the single-process native host.
   }
-  return { sequence: 0, projects: [], threads: [] };
+  const empty = { sequence: 0, projects: [], threads: [] };
+  nativeShellStateCache[baseDir] = empty;
+  return empty;
 };
 
 const writeNativeShellState = (baseDir: string, state: NativeShellState) => {
-  NodeFS.mkdirSync(NodePath.dirname(nativeShellStatePath(baseDir)), { recursive: true });
-  NodeFS.writeFileSync(nativeShellStatePath(baseDir), JSON.stringify(state));
+  nativeShellStateCache[baseDir] = state;
+  nativeShellPendingWrites[baseDir] = state;
+  const existing = nativeShellWriteTimers[baseDir];
+  if (existing !== undefined) clearTimeout(existing);
+  nativeShellWriteTimers[baseDir] = setTimeout(() => {
+    delete nativeShellWriteTimers[baseDir];
+    flushNativeShellState(baseDir);
+  }, 50);
+  if (!nativeShellExitHookInstalled) {
+    nativeShellExitHookInstalled = true;
+    process.once("exit", flushAllNativeShellStates);
+  }
 };
 
 const nativeShellSnapshot = (baseDir: string) => {
