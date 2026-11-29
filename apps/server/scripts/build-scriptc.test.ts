@@ -71,6 +71,9 @@ it("serves native browser bootstrap auth and trusts fallback only behind the fro
   expect(leanServe).toContain("/api/auth/websocket-ticket/rpc");
   expect(leanServe).toContain("/api/auth/websocket-ticket/media");
   expect(leanServe).toContain("nativeAuthorized");
+  expect(leanServe).toContain("/api/orchestration/shell");
+  expect(leanServe).toContain("emptyShellSnapshot");
+  expect(leanServe).toContain("hasShellState");
 
   const sessionFile = read("../src/native/sessionFile.ts");
   expect(sessionFile).toContain("expiresAt");

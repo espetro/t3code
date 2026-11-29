@@ -40,27 +40,21 @@ const readDesktopBootstrap = (fd: number): DesktopBootstrap => {
   if (typeof token !== "string" || token.length === 0) {
     throw new Error("Desktop bootstrap envelope is missing desktopBootstrapToken.");
   }
+  const t3Home = optionalString(Reflect.get(parsed, "t3Home"));
+  const desktopBootstrapSecret = optionalString(Reflect.get(parsed, "desktopBootstrapSecret"));
+  const desktopReadinessSecret = optionalString(Reflect.get(parsed, "desktopReadinessSecret"));
+  const desktopTelemetryControlFd = optionalPositiveInteger(
+    Reflect.get(parsed, "desktopTelemetryControlFd"),
+  );
   return {
     mode,
     port,
     host,
     desktopBootstrapToken: token,
-    ...(optionalString(Reflect.get(parsed, "t3Home")) === undefined
-      ? {}
-      : { t3Home: optionalString(Reflect.get(parsed, "t3Home")) }),
-    ...(optionalString(Reflect.get(parsed, "desktopBootstrapSecret")) === undefined
-      ? {}
-      : { desktopBootstrapSecret: optionalString(Reflect.get(parsed, "desktopBootstrapSecret")) }),
-    ...(optionalString(Reflect.get(parsed, "desktopReadinessSecret")) === undefined
-      ? {}
-      : { desktopReadinessSecret: optionalString(Reflect.get(parsed, "desktopReadinessSecret")) }),
-    ...(optionalPositiveInteger(Reflect.get(parsed, "desktopTelemetryControlFd")) === undefined
-      ? {}
-      : {
-          desktopTelemetryControlFd: optionalPositiveInteger(
-            Reflect.get(parsed, "desktopTelemetryControlFd"),
-          ),
-        }),
+    ...(t3Home === undefined ? {} : { t3Home }),
+    ...(desktopBootstrapSecret === undefined ? {} : { desktopBootstrapSecret }),
+    ...(desktopReadinessSecret === undefined ? {} : { desktopReadinessSecret }),
+    ...(desktopTelemetryControlFd === undefined ? {} : { desktopTelemetryControlFd }),
   };
 };
 

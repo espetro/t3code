@@ -402,6 +402,36 @@ const initializeSchema = (baseDir: string) => {
   }
 };
 
+const countRows = (baseDir: string, table: string): number => {
+  const db = Database.open(sqlitePath(baseDir));
+  try {
+    const row = db.prepareRaw(`SELECT COUNT(*) AS count FROM ${table}`).getOrNull([]);
+    return typeof row === "object" && row !== null ? Number(Reflect.get(row, "count")) : 0;
+  } finally {
+    db.close();
+  }
+};
+
+const hasShellState = (baseDir: string): boolean =>
+  countRows(baseDir, "orchestration_events") > 0 ||
+  countRows(baseDir, "orchestration_v2_events") > 0 ||
+  countRows(baseDir, "projection_projects") > 0;
+
+const emptyShellSnapshot = () => ({
+  schemaVersion: 2,
+  snapshotSequence: 0,
+  threads: [],
+  archivedThreads: [],
+  projects: [],
+  olderSettled: {
+    before: new Date().toISOString(),
+    asOfSequence: 0,
+    counts: [],
+  },
+  // SHA-256 of the empty input, base64url encoded: no project identities.
+  projectIdentities: "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+});
+
 const queryEvents = (baseDir: string, threadId: string, afterSequence: number) => {
   const db = Database.open(sqlitePath(baseDir));
   try {
@@ -935,6 +965,26 @@ export const listenLean = (options: {
         );
       });
       return;
+    }
+    if (request.method === "GET" && url.pathname === "/api/orchestration/shell") {
+      const bearer = bearerToken(
+        typeof request.headers.authorization === "string"
+          ? request.headers.authorization
+          : undefined,
+      );
+      const cookie = cookieToken(
+        typeof request.headers.cookie === "string" ? request.headers.cookie : undefined,
+        nativeSessionCookieName(runtimeOptions),
+      );
+      const credential = bearer.length > 0 ? bearer : cookie;
+      if (!hasNativeAccess(runtimeOptions, credential)) {
+        sendHttp(response, 401, "unauthorized", "text/plain; charset=utf-8");
+        return;
+      }
+      if (!hasShellState(runtimeOptions.baseDir)) {
+        sendHttp(response, 200, JSON.stringify(emptyShellSnapshot()), "application/json");
+        return;
+      }
     }
     if (request.method === "GET" && url.pathname === "/.well-known/t3/desktop-readiness") {
       const challenge = url.searchParams.get("challenge") ?? "";
