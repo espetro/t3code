@@ -1330,7 +1330,13 @@ const handleDispatch = (
     payload.type !== "thread.settle" &&
     payload.type !== "thread.unsettle" &&
     payload.type !== "thread.archive" &&
-    payload.type !== "thread.unarchive"
+    payload.type !== "thread.unarchive" &&
+    payload.type !== "thread.pin" &&
+    payload.type !== "thread.unpin" &&
+    payload.type !== "thread.snooze" &&
+    payload.type !== "thread.unsnooze" &&
+    payload.type !== "thread.delete" &&
+    payload.type !== "thread.stop"
   ) {
     closeForFallback(socket, options, ticket);
     return;
@@ -1391,6 +1397,70 @@ const handleDispatch = (
         { type: eventType, payload: record.thread },
       ]);
       publishNativeShellThread(sequence, record, location);
+      sendSuccess(socket, requestId, { sequence });
+      return;
+    }
+    if (
+      payload.type === "thread.pin" ||
+      payload.type === "thread.unpin" ||
+      payload.type === "thread.snooze" ||
+      payload.type === "thread.unsnooze" ||
+      payload.type === "thread.delete" ||
+      payload.type === "thread.stop"
+    ) {
+      const record = findNativeThread(state, String(payload.threadId ?? ""));
+      if (record === undefined) {
+        sendFailure(socket, requestId, "Thread not found.");
+        return;
+      }
+      const type = payload.type;
+      let eventType = "";
+      if (type === "thread.pin") {
+        Reflect.set(record.thread, "pinnedAt", now);
+        Reflect.set(
+          record.thread,
+          "pinOrderKey",
+          typeof payload.orderKey === "string" ? payload.orderKey : null,
+        );
+        eventType = "thread.pinned";
+      } else if (type === "thread.unpin") {
+        Reflect.set(record.thread, "pinnedAt", null);
+        Reflect.set(record.thread, "pinOrderKey", null);
+        eventType = "thread.unpinned";
+      } else if (type === "thread.snooze") {
+        Reflect.set(record.thread, "snoozedUntil", payload.snoozedUntil ?? null);
+        Reflect.set(record.thread, "snoozedAt", now);
+        eventType = "thread.snoozed";
+      } else if (type === "thread.unsnooze") {
+        Reflect.set(record.thread, "snoozedUntil", null);
+        Reflect.set(record.thread, "snoozedAt", null);
+        eventType = "thread.unsnoozed";
+      } else if (type === "thread.delete") {
+        if (
+          payload.onlyIfUnused === true &&
+          (record.runs.length > 0 || record.messages.length > 0)
+        ) {
+          sendSuccess(socket, requestId, { sequence: state.sequence });
+          return;
+        }
+        Reflect.set(record.thread, "deletedAt", now);
+        eventType = "thread.deleted";
+      } else {
+        // Replay turns finish synchronously, so a stop only has to release any active run
+        // marker. There is no thread-level stopped domain event; run stops are run events.
+        Reflect.set(record.thread, "activeRunId", null);
+        if (Reflect.get(record.thread, "status") !== "completed") {
+          Reflect.set(record.thread, "status", "idle");
+        }
+      }
+      Reflect.set(record.thread, "updatedAt", now);
+      const sequence = appendNativeThreadEvents(
+        options.baseDir,
+        state,
+        record,
+        eventType.length === 0 ? [] : [{ type: eventType, payload: record.thread }],
+      );
+      publishNativeShellThread(sequence, record);
       sendSuccess(socket, requestId, { sequence });
       return;
     }
