@@ -1103,6 +1103,17 @@ export const DESKTOP_EXTRA_RESOURCES = [
     to: "resource-monitor",
   },
 ] as const;
+
+export const scriptcNativeFileName = (platform: typeof BuildPlatform.Type) =>
+  platform === "win" ? "t3.exe" : "t3";
+
+export const scriptcNativeExtraResource = (platform: typeof BuildPlatform.Type) => {
+  const fileName = scriptcNativeFileName(platform);
+  return {
+    from: `apps/desktop/prod-resources/t3-native/${fileName}`,
+    to: fileName,
+  } as const;
+};
 export const LINUX_CAPTURE_EXTRA_RESOURCES = [
   {
     from: "apps/desktop/prod-resources/hyprland-capture",
@@ -2818,6 +2829,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     | undefined,
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
+  scriptcNativeBundled = false,
 ) {
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
@@ -2854,6 +2866,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       ...(platform === "mac" ? MAC_APPLE_SPEECH_EXTRA_RESOURCES : []),
       ...(platform === "win" ? WINDOWS_SERVER_EXTRA_RESOURCES : []),
       ...(platform === "win" && wslRuntimeBundled ? WSL_RUNTIME_EXTRA_RESOURCES : []),
+      ...(scriptcNativeBundled ? [scriptcNativeExtraResource(platform)] : []),
     ],
   };
   const updateChannel = resolveDesktopUpdateChannel(version);
@@ -3946,6 +3959,17 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     );
   }
 
+  const scriptcNativeName = scriptcNativeFileName(options.platform);
+  const scriptcNativeSource = path.join(distDirs.serverDist, scriptcNativeName);
+  const scriptcNativeBundled = yield* fs.exists(scriptcNativeSource);
+  if (scriptcNativeBundled) {
+    const stagedScriptcNative = path.join(stageProdResourcesDir, "t3-native", scriptcNativeName);
+    yield* fs.makeDirectory(path.dirname(stagedScriptcNative), { recursive: true });
+    yield* fs.copyFile(scriptcNativeSource, stagedScriptcNative);
+    yield* fs.chmod(stagedScriptcNative, 0o755);
+    yield* Effect.log(`[desktop-artifact] Bundling scriptc native backend: ${scriptcNativeSource}`);
+  }
+
   const stageDependencies =
     options.platform === "win"
       ? { ...resolvedDesktopRuntimeDependencies }
@@ -3994,6 +4018,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         : undefined,
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
       options.arch,
+      scriptcNativeBundled,
     ),
     dependencies: stageDependencies,
     devDependencies: {
