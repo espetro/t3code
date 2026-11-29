@@ -10,6 +10,9 @@ it("builds the lean native entry beside the compatibility-server bundle", () => 
   expect(script).toContain('run(vpBin, ["pack"])');
   expect(script).toContain('"build"');
   expect(script).toContain("binScriptc.ts");
+  expect(script).toContain("--npm-static");
+  expect(script).toContain("@cutils/sqlite");
+  expect(script).toContain("--ffi");
   expect(script).toContain("--libnode=beside");
   expect(script).toContain("SCRIPTC_LIBNODE");
 });
@@ -36,6 +39,7 @@ it("keeps the native entry graph small and lazy", () => {
 
   const leanServe = read("../src/native/leanServe.ts");
   expect(leanServe).toContain("./fallback.ts");
-  expect(leanServe).toContain("./sqliteIsland.cjs");
+  expect(leanServe).toContain("@cutils/sqlite/elf");
+  expect(leanServe).toContain("./sqliteShims.d.ts");
   expect(leanServe).not.toContain("@t3tools/contracts");
 });

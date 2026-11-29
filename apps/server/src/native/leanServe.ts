@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off -- Native host binds node:http directly.
-import { callSync } from "@scriptc/node";
+/// <reference path="./sqliteShims.d.ts" />
+import { Database } from "@cutils/sqlite/elf";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
@@ -54,35 +55,86 @@ const initializeSchema = (baseDir: string) => {
   const filename = sqlitePath(baseDir);
   NodeFS.mkdirSync(NodePath.dirname(filename), { recursive: true });
   if (NodeFS.existsSync(filename) && NodeFS.statSync(filename).size > 0) return;
-  callSync<boolean>("./sqliteIsland.cjs", "initialize", filename, SCHEMA_SNAPSHOT_SQL);
+  const db = Database.open(filename);
+  try {
+    const migrated = db
+      .prepareRaw(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'",
+      )
+      .getOrNull([]);
+    if (migrated === null) db.exec(SCHEMA_SNAPSHOT_SQL);
+  } finally {
+    db.close();
+  }
 };
 
-const queryEvents = (baseDir: string, threadId: string, afterSequence: number) =>
-  callSync<ReadonlyArray<EventRow>>(
-    "./sqliteIsland.cjs",
-    "query",
-    sqlitePath(baseDir),
-    `SELECT sequence, event_id, stream_id, event_type, occurred_at, payload_json
-     FROM orchestration_events
-     WHERE aggregate_kind = 'thread' AND stream_id = ? AND sequence > ?
-     ORDER BY sequence`,
-    [threadId, afterSequence],
-  );
+const queryEvents = (baseDir: string, threadId: string, afterSequence: number) => {
+  const db = Database.open(sqlitePath(baseDir));
+  try {
+    return db
+      .prepareRaw(
+        `SELECT sequence, event_id, stream_id, event_type, occurred_at, payload_json
+         FROM orchestration_events
+         WHERE aggregate_kind = 'thread' AND stream_id = ? AND sequence > ?
+         ORDER BY sequence`,
+      )
+      .all([threadId, afterSequence]) as ReadonlyArray<EventRow>;
+  } finally {
+    db.close();
+  }
+};
 
 const appendEvents = (
   baseDir: string,
   threadId: string,
   commandId: string,
   events: ReadonlyArray<{ id: string; type: string; occurredAt: string; payload: unknown }>,
-) =>
-  callSync<ReadonlyArray<WrittenEvent>>(
-    "./sqliteIsland.cjs",
-    "appendEvents",
-    sqlitePath(baseDir),
-    threadId,
-    commandId,
-    events,
-  );
+) => {
+  const db = Database.open(sqlitePath(baseDir));
+  try {
+    const versionRow = db
+      .prepareRaw(
+        "SELECT COALESCE(MAX(stream_version), 0) AS version FROM orchestration_events WHERE aggregate_kind = 'thread' AND stream_id = ?",
+      )
+      .getOrNull([threadId]);
+    const maxVersion =
+      typeof versionRow === "object" && versionRow !== null
+        ? Number(Reflect.get(versionRow, "version"))
+        : 0;
+    const insert = db.prepareRaw(
+      `INSERT INTO orchestration_events (
+        event_id, aggregate_kind, stream_id, stream_version, event_type,
+        occurred_at, command_id, actor_kind, payload_json, metadata_json, application_event_version
+      ) VALUES (?, 'thread', ?, ?, ?, ?, ?, 'provider', ?, '{}', 2)`,
+    );
+    const written: Array<WrittenEvent> = [];
+    db.exec("BEGIN");
+    try {
+      for (let index = 0; index < events.length; index++) {
+        const event = events[index];
+        if (event === undefined) continue;
+        const streamVersion = maxVersion + index + 1;
+        const result = insert.run([
+          event.id,
+          threadId,
+          streamVersion,
+          event.type,
+          event.occurredAt,
+          commandId,
+          JSON.stringify(event.payload),
+        ]);
+        written.push({ sequence: Number(result.lastInsertRowid), streamVersion, event });
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+    return written;
+  } finally {
+    db.close();
+  }
+};
 
 const bearerToken = (header: string | undefined): string => {
   const match = /^Bearer\s+(\S+)/i.exec(header ?? "");
@@ -210,20 +262,24 @@ const handleSubscribe = (
 ) => {
   const threadId = String(payload.threadId ?? "");
   const afterSequence = Number(payload.afterSequence ?? 0);
-  const rows = queryEvents(baseDir, threadId, afterSequence);
-  for (let offset = 0; offset < rows.length; offset += 100) {
-    sendChunk(socket, requestId, rows.slice(offset, offset + 100).map(eventForWire));
+  try {
+    const rows = queryEvents(baseDir, threadId, afterSequence);
+    for (let offset = 0; offset < rows.length; offset += 100) {
+      sendChunk(socket, requestId, rows.slice(offset, offset + 100).map(eventForWire));
+    }
+    if (payload.requestCompletionMarker === true) {
+      sendChunk(socket, requestId, [{ kind: "synchronized" }]);
+    }
+    const last = rows[rows.length - 1];
+    subscriptions.push({
+      socket,
+      requestId,
+      threadId,
+      afterSequence: Math.max(afterSequence, last?.sequence ?? 0),
+    });
+  } catch (error) {
+    sendFailure(socket, requestId, error instanceof Error ? error.message : String(error));
   }
-  if (payload.requestCompletionMarker === true) {
-    sendChunk(socket, requestId, [{ kind: "synchronized" }]);
-  }
-  const last = rows[rows.length - 1];
-  subscriptions.push({
-    socket,
-    requestId,
-    threadId,
-    afterSequence: Math.max(afterSequence, last?.sequence ?? 0),
-  });
 };
 
 const nowIso = () => new Date().toISOString();

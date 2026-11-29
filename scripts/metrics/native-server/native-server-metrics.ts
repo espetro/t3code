@@ -459,7 +459,12 @@ const runOnce = Effect.fn("nativeServer.runOnce")(function* (options: {
     platform,
     sqlite,
     replayEvents: options.replayEvents,
-  }).pipe(Effect.scoped);
+  }).pipe(
+    Effect.scoped,
+    Effect.onError((cause) =>
+      Effect.flatMap(Ref.get(server.log), (log) => Console.error(`server log:\n${log}`)),
+    ),
+  );
   const reconnectStarted = yield* nowMs;
   yield* Effect.scoped(
     Effect.gen(function* () {
