@@ -8,9 +8,10 @@ import * as NodeURL from "node:url";
 const serverDir = NodePath.resolve(NodeURL.fileURLToPath(new URL("..", import.meta.url)));
 const distDir = NodePath.join(serverDir, "dist");
 const platform = `${process.platform}-${process.arch}`;
-const packageDir = NodePath.join(distDir, `t3-native-${platform}`);
-const archive = NodePath.join(distDir, `t3-native-${platform}.tar.gz`);
 const includeNodeRuntime = process.env.T3_PACKAGE_NODE_RUNTIME !== "0";
+const runtimeFlavor = includeNodeRuntime ? "standalone" : "system-node";
+const packageDir = NodePath.join(distDir, `t3-native-${platform}-${runtimeFlavor}`);
+const archive = NodePath.join(distDir, `t3-native-${platform}-${runtimeFlavor}.tar.gz`);
 
 const copyFile = (from: string, to: string) => {
   NodeFS.mkdirSync(NodePath.dirname(to), { recursive: true });
