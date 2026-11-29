@@ -1,10 +1,68 @@
 #!/usr/bin/env node
 // Native scriptc entry. Keep this graph small: the compatibility server is lazy.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { issueNativeSession } from "./native/sessionFile.ts";
 import { runLeanServe } from "./native/leanServe.ts";
+
+interface DesktopBootstrap {
+  readonly mode: "desktop";
+  readonly port: number;
+  readonly t3Home?: string;
+  readonly host: string;
+  readonly desktopBootstrapToken: string;
+  readonly desktopBootstrapSecret?: string;
+  readonly desktopReadinessSecret?: string;
+  readonly desktopTelemetryControlFd?: number;
+}
+
+const optionalString = (value: unknown): string | undefined =>
+  typeof value === "string" && value.length > 0 ? value : undefined;
+
+const optionalPositiveInteger = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isInteger(value) && value > 0 ? value : undefined;
+
+const readDesktopBootstrap = (fd: number): DesktopBootstrap => {
+  const firstLine = NodeFS.readFileSync(fd, "utf8").split(/\r?\n/, 1)[0] ?? "";
+  const parsed: unknown = JSON.parse(firstLine);
+  if (typeof parsed !== "object" || parsed === null) {
+    throw new Error("Desktop bootstrap envelope is not an object.");
+  }
+  const mode = Reflect.get(parsed, "mode");
+  const port = Reflect.get(parsed, "port");
+  const host = Reflect.get(parsed, "host");
+  const token = Reflect.get(parsed, "desktopBootstrapToken");
+  if (mode !== "desktop" || typeof port !== "number" || typeof host !== "string") {
+    throw new Error("Desktop bootstrap envelope is missing its desktop launch fields.");
+  }
+  if (typeof token !== "string" || token.length === 0) {
+    throw new Error("Desktop bootstrap envelope is missing desktopBootstrapToken.");
+  }
+  return {
+    mode,
+    port,
+    host,
+    desktopBootstrapToken: token,
+    ...(optionalString(Reflect.get(parsed, "t3Home")) === undefined
+      ? {}
+      : { t3Home: optionalString(Reflect.get(parsed, "t3Home")) }),
+    ...(optionalString(Reflect.get(parsed, "desktopBootstrapSecret")) === undefined
+      ? {}
+      : { desktopBootstrapSecret: optionalString(Reflect.get(parsed, "desktopBootstrapSecret")) }),
+    ...(optionalString(Reflect.get(parsed, "desktopReadinessSecret")) === undefined
+      ? {}
+      : { desktopReadinessSecret: optionalString(Reflect.get(parsed, "desktopReadinessSecret")) }),
+    ...(optionalPositiveInteger(Reflect.get(parsed, "desktopTelemetryControlFd")) === undefined
+      ? {}
+      : {
+          desktopTelemetryControlFd: optionalPositiveInteger(
+            Reflect.get(parsed, "desktopTelemetryControlFd"),
+          ),
+        }),
+  };
+};
 
 interface ServeFlags {
   readonly baseDir: string;
@@ -71,6 +129,27 @@ const delegate = (args: ReadonlyArray<string>): Promise<number> =>
 
 const main = async () => {
   const args = process.argv.slice(2);
+  const bootstrapFdValue = valueAfter(args, "--bootstrap-fd");
+  if (bootstrapFdValue !== undefined) {
+    const bootstrap = readDesktopBootstrap(Number(bootstrapFdValue));
+    const fallbackFlags = serveFlags(args);
+    await runLeanServe({
+      baseDir: bootstrap.t3Home ?? fallbackFlags.baseDir,
+      host: bootstrap.host,
+      port: bootstrap.port,
+      desktopBootstrapToken: bootstrap.desktopBootstrapToken,
+      ...(bootstrap.desktopBootstrapSecret === undefined
+        ? {}
+        : { desktopBootstrapSecret: bootstrap.desktopBootstrapSecret }),
+      ...(bootstrap.desktopReadinessSecret === undefined
+        ? {}
+        : { desktopReadinessSecret: bootstrap.desktopReadinessSecret }),
+      ...(bootstrap.desktopTelemetryControlFd === undefined
+        ? {}
+        : { desktopTelemetryControlFd: bootstrap.desktopTelemetryControlFd }),
+    });
+    return;
+  }
   if (args[0] === "auth" && args[1] === "session" && args[2] === "issue") {
     process.stdout.write(`${issueNativeSession(serveFlags(args).baseDir)}\n`);
     return;

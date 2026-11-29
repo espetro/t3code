@@ -84,6 +84,7 @@ export async function ensureFallback(options: {
   readonly baseDir: string;
   readonly publicPort: number;
   readonly projectPath?: string;
+  readonly desktopBootstrapToken?: string;
 }): Promise<FallbackRunning> {
   if (running !== undefined) {
     const current = running;
@@ -91,7 +92,7 @@ export async function ensureFallback(options: {
   }
   if (starting !== undefined) return starting;
   starting = (async () => {
-    const accessToken = issueNativeSession(options.baseDir);
+    const accessToken = options.desktopBootstrapToken ?? issueNativeSession(options.baseDir);
     const port = await reservePort();
     const bin = fallbackBin();
     if (!NodeFS.existsSync(bin)) {

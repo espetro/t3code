@@ -44,6 +44,21 @@ it("keeps the native entry graph small and lazy", () => {
   expect(leanServe).toContain("./sqliteShims.d.ts");
   expect(leanServe).not.toContain("@t3tools/contracts");
 });
+it("accepts desktop bootstrap launches without delegating to Node", () => {
+  const entry = read("../src/binScriptc.ts");
+  expect(entry).toContain("--bootstrap-fd");
+  expect(entry).toContain("desktopBootstrapSecret");
+  expect(entry).toContain("desktopTelemetryControlFd");
+
+  const leanServe = read("../src/native/leanServe.ts");
+  expect(leanServe).toContain("/.well-known/t3/desktop-readiness");
+  expect(leanServe).toContain("t3-desktop-bootstrap:");
+  expect(leanServe).toContain("serverReady");
+
+  const fallback = read("../src/native/fallback.ts");
+  expect(fallback).toContain("desktopBootstrapToken");
+});
+
 it("packages native runtime flavors explicitly", () => {
   const script = read("./package-scriptc.ts");
   expect(script).toContain("t3-native");

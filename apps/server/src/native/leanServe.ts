@@ -19,6 +19,9 @@ interface NativeRuntimeOptions {
   readonly baseDir: string;
   readonly publicPort: number;
   readonly projectPath?: string;
+  readonly desktopBootstrapSecret?: string;
+  readonly desktopBootstrapToken?: string;
+  readonly desktopReadinessSecret?: string;
 }
 
 interface Subscription {
@@ -65,6 +68,45 @@ const hasNativeTicket = (ticket: string): boolean => {
   nativeTickets.delete(ticket);
   return false;
 };
+
+const DESKTOP_BOOTSTRAP_TOKEN_WINDOW_MS = 12 * 60 * 60 * 1000;
+
+const timingSafeStringEqual = (left: string, right: string): boolean => {
+  const leftBuffer = Buffer.from(left, "utf8");
+  const rightBuffer = Buffer.from(right, "utf8");
+  return (
+    leftBuffer.length === rightBuffer.length && NodeCrypto.timingSafeEqual(leftBuffer, rightBuffer)
+  );
+};
+
+const hmacHex = (secret: string, value: string): string =>
+  NodeCrypto.createHmac("sha256", secret).update(value).digest("hex");
+
+const hasDesktopBootstrapToken = (options: NativeRuntimeOptions, token: string): boolean => {
+  if (token.length === 0) return false;
+  if (
+    options.desktopBootstrapToken !== undefined &&
+    timingSafeStringEqual(options.desktopBootstrapToken, token)
+  ) {
+    return true;
+  }
+  if (options.desktopBootstrapSecret === undefined) return false;
+  const current = Math.floor(Date.now() / DESKTOP_BOOTSTRAP_TOKEN_WINDOW_MS);
+  for (const window of [current - 1, current, current + 1]) {
+    const expected = hmacHex(
+      options.desktopBootstrapSecret,
+      `t3-desktop-bootstrap:${String(window)}`,
+    );
+    if (timingSafeStringEqual(expected, token)) return true;
+  }
+  return false;
+};
+
+const hasNativeAccess = (options: NativeRuntimeOptions, token: string): boolean =>
+  hasNativeSession(options.baseDir, token) || hasDesktopBootstrapToken(options, token);
+
+const desktopReadinessProof = (secret: string, challenge: string): string =>
+  hmacHex(secret, `t3-desktop-readiness:${challenge}`);
 
 const sqlitePath = (baseDir: string) => NodePath.join(baseDir, "userdata", "statev2.sqlite");
 
@@ -563,15 +605,45 @@ export const listenLean = (options: {
   readonly host: string;
   readonly port: number;
   readonly projectPath?: string;
+  readonly desktopBootstrapSecret?: string;
+  readonly desktopBootstrapToken?: string;
+  readonly desktopReadinessSecret?: string;
 }) => {
   initializeSchema(options.baseDir);
   const runtimeOptions: NativeRuntimeOptions = {
     baseDir: options.baseDir,
     publicPort: options.port,
     ...(options.projectPath === undefined ? {} : { projectPath: options.projectPath }),
+    ...(options.desktopBootstrapSecret === undefined
+      ? {}
+      : { desktopBootstrapSecret: options.desktopBootstrapSecret }),
+    ...(options.desktopBootstrapToken === undefined
+      ? {}
+      : { desktopBootstrapToken: options.desktopBootstrapToken }),
+    ...(options.desktopReadinessSecret === undefined
+      ? {}
+      : { desktopReadinessSecret: options.desktopReadinessSecret }),
   };
   const server = NodeHttp.createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    if (request.method === "GET" && url.pathname === "/.well-known/t3/desktop-readiness") {
+      const challenge = url.searchParams.get("challenge") ?? "";
+      if (
+        options.desktopReadinessSecret === undefined ||
+        challenge.length === 0 ||
+        challenge.length > 128
+      ) {
+        sendHttp(response, 404, "not found", "text/plain; charset=utf-8");
+        return;
+      }
+      sendHttp(
+        response,
+        200,
+        desktopReadinessProof(options.desktopReadinessSecret, challenge),
+        "text/plain; charset=utf-8",
+      );
+      return;
+    }
     if (
       request.method === "GET" &&
       !url.pathname.startsWith("/api/") &&
@@ -590,7 +662,7 @@ export const listenLean = (options: {
           ? request.headers.authorization
           : undefined,
       );
-      if (!hasNativeSession(options.baseDir, token)) {
+      if (!hasNativeAccess(runtimeOptions, token)) {
         sendHttp(response, 401, "unauthorized", "text/plain; charset=utf-8");
         return;
       }
@@ -646,6 +718,10 @@ export const runLeanServe = async (options: {
   readonly host: string;
   readonly port: number;
   readonly projectPath?: string;
+  readonly desktopBootstrapSecret?: string;
+  readonly desktopBootstrapToken?: string;
+  readonly desktopReadinessSecret?: string;
+  readonly desktopTelemetryControlFd?: number;
 }) => {
   const token = issueNativeSession(options.baseDir);
   const server = listenLean(options);
@@ -653,6 +729,16 @@ export const runLeanServe = async (options: {
     server.once("error", reject);
     server.listen(options.port, options.host, () => resolve());
   });
+  if (options.desktopTelemetryControlFd !== undefined) {
+    try {
+      NodeFS.writeSync(
+        options.desktopTelemetryControlFd,
+        `${JSON.stringify({ version: 1, type: "serverReady" })}\n`,
+      );
+    } catch {
+      // The desktop readiness HTTP probe remains available if the control channel is gone.
+    }
+  }
   process.stdout.write(
     `pairingUrl: http://${options.host}:${String(options.port)}/pair#token=${token}\n`,
   );
