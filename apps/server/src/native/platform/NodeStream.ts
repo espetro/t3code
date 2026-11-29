@@ -416,7 +416,8 @@ export const toArrayBuffer = <E = Cause.UnknownError>(
         return resume(Effect.fail(onError(err) as E))
       }
       cleanup()
-      const buffer = buffers.length === 1 ? buffers[0] : Buffer.concat(buffers)
+      const first = buffers[0]
+      const buffer = buffers.length === 1 && first !== undefined ? first : Buffer.concat(buffers)
       if (buffer.byteOffset === 0 && buffer.buffer.byteLength === buffer.byteLength) {
         return resume(Effect.succeed(buffer.buffer as ArrayBuffer))
       }

@@ -8,13 +8,17 @@ import * as NodeFileSystem from "./NodeFileSystem.ts";
 import * as NodePath from "./NodePath.ts";
 import * as NodeStdio from "./NodeStdio.ts";
 import * as NodeTerminal from "./NodeTerminal.ts";
+import * as NodeChildProcessSpawner from "./NodeChildProcessSpawner.ts";
 export { runMain } from "./NodeRuntime.ts";
 
-export const layerNativeServices = Layer.mergeAll(
-  NodeFileSystem.layer,
-  NodePath.layer,
-  NodeTerminal.layer,
-  NodeStdio.layer,
+export const layerNativeServices = Layer.provideMerge(
+  NodeChildProcessSpawner.layer,
+  Layer.mergeAll(
+    NodeFileSystem.layer,
+    NodePath.layer,
+    NodeStdio.layer,
+    NodeTerminal.layer,
+  ),
 );
 
 export const layerNativeCrypto = SecureRandom.layerWebCrypto;
