@@ -6,7 +6,12 @@ import * as NodePath from "node:path";
 
 import { QrCode } from "@t3tools/shared/qrCode";
 
-import { issueNativeSession } from "./native/sessionFile.ts";
+import {
+  issueNativeDetailedSession,
+  issueNativeSession,
+  listNativeSessions,
+  revokeNativeSession,
+} from "./native/sessionFile.ts";
 import { runLeanServe } from "./native/leanServe.ts";
 
 interface DesktopBootstrap {
@@ -208,6 +213,156 @@ feature parity. See https://github.com/espetro/t3code for documentation.
 `;
 };
 
+
+const AUTH_STANDARD_CLIENT_SCOPES: ReadonlyArray<string> = [
+  "orchestration:read",
+  "orchestration:operate",
+  "settings:write",
+  "providers:manage",
+  "environment:maintain",
+  "preview:operate",
+  "diagnostics:read",
+  "terminal:read",
+];
+
+const parseTtlSeconds = (value: string): number | undefined => {
+  const compact = /^(\d+)\s*(s|sec|seconds?|m|min|minutes?|h|hours?|d|days?|w|weeks?)$/i.exec(value.trim());
+  if (compact === null) return undefined;
+  const amount = Number(compact[1]);
+  const unit = (compact[2] ?? "s").toLowerCase();
+  const factor = unit.startsWith("w")
+    ? 7 * 24 * 3600
+    : unit.startsWith("d")
+      ? 24 * 3600
+      : unit.startsWith("h")
+        ? 3600
+        : unit.startsWith("m")
+          ? 60
+          : 1;
+  return amount * factor;
+};
+
+const iso = (ms: number): string => new Date(ms).toISOString();
+
+const nativeClientLine = (label: string | undefined): string =>
+  label !== undefined && label.length > 0 ? label : "unlabeled client";
+
+const runNativeAuthSession = (args: ReadonlyArray<string>): number => {
+  const baseDir = serveFlags(args).baseDir;
+  const json = args.includes("--json");
+  const sub = args[0];
+  if (sub === "issue") {
+    const label = valueAfter(args, "--label");
+    const subject = valueAfter(args, "--subject");
+    const ttlValue = valueAfter(args, "--ttl");
+    const scopesValue = valueAfter(args, "--scopes");
+    let expiresAt: number | undefined;
+    if (ttlValue !== undefined) {
+      const seconds = parseTtlSeconds(ttlValue);
+      if (seconds === undefined) {
+        process.stderr.write(`Invalid TTL: ${ttlValue}. Use for example 5m, 1h, 30d, or 15 minutes.\n`);
+        return 1;
+      }
+      expiresAt = Date.now() + seconds * 1000;
+    }
+    const scopes = scopesValue !== undefined
+      ? scopesValue.split(",").map((scope) => scope.trim()).filter((scope) => scope.length > 0)
+      : AUTH_STANDARD_CLIENT_SCOPES;
+    const session = issueNativeDetailedSession(baseDir, {
+      ...(label === undefined ? {} : { label }),
+      ...(subject === undefined ? {} : { subject }),
+      scopes,
+      ...(expiresAt === undefined ? {} : { expiresAt }),
+    });
+    if (args.includes("--token-only")) {
+      process.stdout.write(`${session.token}\n`);
+      return 0;
+    }
+    const sessionId = session.sessionId ?? "";
+    const sessionScopes = session.scopes ?? [];
+    const sessionSubject = session.subject ?? "native-cli";
+    const client = nativeClientLine(session.label);
+    const expires = session.expiresAt ?? 0;
+    if (json) {
+      process.stdout.write(`${JSON.stringify({
+        sessionId,
+        token: session.token,
+        method: "bearer-access-token",
+        scopes: sessionScopes,
+        subject: sessionSubject,
+        client: { ...(session.label === undefined ? {} : { label: session.label }), deviceType: "unknown" },
+        expiresAt: iso(expires),
+      }, null, 2)}\n`);
+      return 0;
+    }
+    process.stdout.write(
+      [
+        `Issued bearer access token ${sessionId}.`,
+        `Scopes: ${sessionScopes.join(" ")}`,
+        `Token: ${session.token}`,
+        `Subject: ${sessionSubject}`,
+        `Client: ${client}`,
+        `Expires at: ${iso(expires)}`,
+      ].join("\n") + "\n",
+    );
+    return 0;
+  }
+  if (sub === "list") {
+    const detailed = listNativeSessions(baseDir).filter((row) => row.sessionId !== undefined);
+    if (json) {
+      process.stdout.write(`${JSON.stringify(detailed.map((row) => ({
+        sessionId: row.sessionId,
+        method: row.method ?? "bearer-access-token",
+        scopes: row.scopes ?? [],
+        subject: row.subject ?? "native-cli",
+        client: { ...(row.label === undefined ? {} : { label: row.label }), deviceType: "unknown" },
+        connected: false,
+        issuedAt: iso(row.issuedAt ?? 0),
+        expiresAt: iso(row.expiresAt ?? 0),
+        lastConnectedAt: null,
+      })), null, 2)}\n`);
+      return 0;
+    }
+    if (detailed.length === 0) {
+      process.stdout.write("No active sessions.\n");
+      return 0;
+    }
+    process.stdout.write(
+      detailed
+        .map((row) =>
+          [
+            `${row.sessionId ?? ""}`,
+            `  scopes: ${(row.scopes ?? []).join(" ")}`,
+            `  method: ${row.method ?? "bearer-access-token"}`,
+            `  subject: ${row.subject ?? "native-cli"}`,
+            `  client: ${nativeClientLine(row.label)}`,
+            `  issued: ${iso(row.issuedAt ?? 0)}`,
+            `  last connected: never`,
+            `  expires: ${iso(row.expiresAt ?? 0)}`,
+          ].join("\n"),
+        )
+        .join("\n\n") + "\n",
+    );
+    return 0;
+  }
+  if (sub === "revoke") {
+    const sessionId = args.find((arg) => !arg.startsWith("-") && arg !== "revoke");
+    if (sessionId === undefined) {
+      process.stderr.write("Usage: t3 auth session revoke <session-id>\n");
+      return 1;
+    }
+    const revoked = revokeNativeSession(baseDir, sessionId);
+    process.stdout.write(
+      revoked
+        ? `Revoked session ${sessionId}.\n`
+        : `No active session found for ${sessionId}.\n`,
+    );
+    return 0;
+  }
+  process.stderr.write("Usage: t3 auth session <issue|list|revoke> [flags]\n");
+  return 1;
+};
+
 const main = async () => {
   const args = process.argv.slice(2);
   const bootstrapFdValue = valueAfter(args, "--bootstrap-fd");
@@ -231,8 +386,12 @@ const main = async () => {
     });
     return;
   }
-  if (args[0] === "auth" && args[1] === "session" && args[2] === "issue") {
+  if (args[0] === "auth" && args[1] === "session" && args[2] === "issue" && args.length === 3) {
     process.stdout.write(`${issueNativeSession(serveFlags(args).baseDir)}\n`);
+    return;
+  }
+  if (args[0] === "auth" && args[1] === "session") {
+    process.exitCode = runNativeAuthSession(args.slice(2));
     return;
   }
   if (args[0] === "pair") {
