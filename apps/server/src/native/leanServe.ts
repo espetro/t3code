@@ -2157,6 +2157,57 @@ export const listenLean = (options: {
         return;
       }
     }
+    if (request.method === "GET" && url.pathname.startsWith("/api/orchestration/threads/")) {
+      const bearer = bearerToken(
+        typeof request.headers.authorization === "string"
+          ? request.headers.authorization
+          : undefined,
+      );
+      const cookie = cookieToken(
+        typeof request.headers.cookie === "string" ? request.headers.cookie : undefined,
+        nativeSessionCookieName(runtimeOptions),
+      );
+      const credential = bearer.length > 0 ? bearer : cookie;
+      if (!hasNativeAccess(runtimeOptions, credential)) {
+        sendHttp(response, 401, "unauthorized", "text/plain; charset=utf-8");
+        return;
+      }
+      const rest = url.pathname.slice("/api/orchestration/threads/".length);
+      const segments = rest.split("/");
+      const threadId = segments[0] ?? "";
+      const suffix = segments.length > 1 ? segments[1] : "";
+      const state = readNativeShellState(runtimeOptions.baseDir);
+      const record = findNativeThread(state, threadId);
+      if (record === undefined) {
+        sendHttp(response, 404, "thread not found", "text/plain; charset=utf-8");
+        return;
+      }
+      if (suffix === "" || suffix === "bounded") {
+        const body = {
+          snapshotSequence: state.sequence,
+          projection: nativeThreadProjection(record),
+          historyCursor: null,
+          hasMoreHistory: false,
+          latestLocalTurnOrdinal: null,
+        };
+        sendHttp(response, 200, JSON.stringify(body), "application/json");
+        return;
+      }
+      if (suffix === "transcript") {
+        sendHttp(
+          response,
+          200,
+          JSON.stringify({
+            threadId,
+            title: Reflect.get(record.thread, "title") ?? "",
+            updatedAt: Reflect.get(record.thread, "updatedAt") ?? new Date().toISOString(),
+            items: record.turnItems,
+          }),
+          "application/json",
+        );
+        return;
+      }
+    }
     if (request.method === "GET" && url.pathname === "/.well-known/t3/desktop-readiness") {
       const challenge = url.searchParams.get("challenge") ?? "";
       if (

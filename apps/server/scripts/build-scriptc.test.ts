@@ -104,6 +104,7 @@ it("serves native browser bootstrap auth and trusts fallback only behind the fro
   expect(leanServe).toContain("thread.archive");
   expect(leanServe).toContain("devReplay");
   expect(leanServe).toContain("/api/observability/v1/traces");
+  expect(leanServe).toContain("/api/orchestration/threads/");
 
   const defaultConfig = read("../src/native/defaultServerConfig.ts");
   expect(defaultConfig).toContain("DEFAULT_SERVER_CONFIG_JSON");
