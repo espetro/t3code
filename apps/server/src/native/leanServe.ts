@@ -1513,6 +1513,7 @@ const nativeAiConfig = (): NativeAiConfig | undefined => {
 
 const fetchNativeAssistantText = async (
   history: ReadonlyArray<{ readonly role: string; readonly content: string }>,
+  onPartial?: (text: string) => void,
 ): Promise<{ readonly text: string; readonly error: boolean }> => {
   const config = nativeAiConfig();
   if (config === undefined) {
@@ -1528,6 +1529,7 @@ const fetchNativeAssistantText = async (
       },
       body: JSON.stringify({
         model: config.model,
+        stream: true,
         messages: [
           {
             role: "system",
@@ -1538,18 +1540,55 @@ const fetchNativeAssistantText = async (
         ],
       }),
     });
-    const body: unknown = await response.json();
     if (!response.ok) {
       return { text: `Provider error (${String(response.status)}).`, error: true };
     }
-    const choices = typeof body === "object" && body !== null ? Reflect.get(body, "choices") : undefined;
-    const first = Array.isArray(choices) ? (choices[0] as Record<string, unknown> | undefined) : undefined;
-    const message = first === undefined ? undefined : Reflect.get(first, "message");
-    const content =
-      typeof message === "object" && message !== null ? Reflect.get(message, "content") : undefined;
-    if (typeof content === "string" && content.length > 0) {
-      return { text: content, error: false };
+    if (response.body === null) {
+      return { text: "Provider returned an empty response.", error: true };
     }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffered = "";
+    let text = "";
+    let done = false;
+    while (!done) {
+      const next = await reader.read();
+      if (next.done === true) break;
+      buffered += decoder.decode(next.value, { stream: true });
+      for (;;) {
+        const boundary = buffered.indexOf("\n\n");
+        if (boundary < 0) break;
+        const frame = buffered.slice(0, boundary);
+        buffered = buffered.slice(boundary + 2);
+        for (const line of frame.split("\n")) {
+          if (!line.startsWith("data:")) continue;
+          const data = line.slice(5).trim();
+          if (data === "[DONE]") {
+            done = true;
+            break;
+          }
+          let chunk: unknown;
+          try {
+            chunk = JSON.parse(data);
+          } catch {
+            continue;
+          }
+          const choices =
+            typeof chunk === "object" && chunk !== null ? Reflect.get(chunk, "choices") : undefined;
+          const first = Array.isArray(choices)
+            ? (choices[0] as Record<string, unknown> | undefined)
+            : undefined;
+          const delta = first === undefined ? undefined : Reflect.get(first, "delta");
+          const piece =
+            typeof delta === "object" && delta !== null ? Reflect.get(delta, "content") : undefined;
+          if (typeof piece === "string" && piece.length > 0) {
+            text += piece;
+            if (onPartial !== undefined) onPartial(text);
+          }
+        }
+      }
+    }
+    if (text.length > 0) return { text, error: false };
     return { text: "Provider returned an empty response.", error: true };
   } catch (error) {
     return {
@@ -1571,14 +1610,13 @@ const completeNativeAssistantTurn = async (
   assistantMessageId: string,
   history: ReadonlyArray<{ readonly role: string; readonly content: string }>,
 ): Promise<void> => {
-  const result = await fetchNativeAssistantText(history);
   const state = readNativeShellState(baseDir);
   const record = findNativeThread(state, threadId);
   if (record === undefined) return;
-  const now = nowIso();
+  const startNow = nowIso();
   const thread = record.thread;
   const run = record.runs.find((candidate) => Reflect.get(candidate, "id") === runId);
-  const assistantMessage = {
+  const assistantMessage: Record<string, unknown> = {
     createdBy: "agent",
     creationSource: "provider",
     id: assistantMessageId,
@@ -1586,22 +1624,46 @@ const completeNativeAssistantTurn = async (
     runId,
     nodeId: null,
     role: "assistant",
-    text: result.text,
+    text: "",
     attachments: [],
-    streaming: false,
-    createdAt: now,
-    updatedAt: now,
+    streaming: true,
+    createdAt: startNow,
+    updatedAt: startNow,
   };
-  const assistantItem = {
-    ...nativeTurnItemBase(NodeCrypto.randomUUID(), threadId, runId, record.turnItems.length, now),
+  const assistantItem: Record<string, unknown> = {
+    ...nativeTurnItemBase(NodeCrypto.randomUUID(), threadId, runId, record.turnItems.length, startNow),
     type: "assistant_message",
     phase: "final_answer",
     messageId: assistantMessageId,
-    text: result.text,
-    streaming: false,
+    text: "",
+    streaming: true,
   };
   record.messages.push(assistantMessage);
   record.turnItems.push(assistantItem);
+  // Streaming partials publish through the normal event path but throttle to one persisted
+  // update per interval, so journal cost stays flat no matter how small the SSE chunks are.
+  let lastEmit = 0;
+  const emitPartial = (text: string) => {
+    const nowMs = Date.now();
+    if (nowMs - lastEmit < 250) return;
+    lastEmit = nowMs;
+    const partialAt = nowIso();
+    Reflect.set(assistantMessage, "text", text);
+    Reflect.set(assistantMessage, "updatedAt", partialAt);
+    Reflect.set(assistantItem, "text", text);
+    const partialSequence = appendNativeThreadEvents(baseDir, readNativeShellState(baseDir), record, [
+      { type: "message.updated", payload: { ...assistantMessage } },
+      { type: "turn-item.updated", payload: { ...assistantItem } },
+    ]);
+    publishNativeShellThread(partialSequence, record);
+  };
+  const result = await fetchNativeAssistantText(history, emitPartial);
+  const now = nowIso();
+  Reflect.set(assistantMessage, "text", result.text);
+  Reflect.set(assistantMessage, "streaming", false);
+  Reflect.set(assistantMessage, "updatedAt", now);
+  Reflect.set(assistantItem, "text", result.text);
+  Reflect.set(assistantItem, "streaming", false);
   const completedRun = {
     ...(run ?? {}),
     id: runId,
@@ -1624,9 +1686,9 @@ const completeNativeAssistantTurn = async (
     text: result.text,
     updatedAt: now,
   });
-  const sequence = appendNativeThreadEvents(baseDir, state, record, [
-    { type: "message.updated", payload: assistantMessage },
-    { type: "turn-item.updated", payload: assistantItem },
+  const sequence = appendNativeThreadEvents(baseDir, readNativeShellState(baseDir), record, [
+    { type: "message.updated", payload: { ...assistantMessage } },
+    { type: "turn-item.updated", payload: { ...assistantItem } },
     { type: "run.updated", payload: completedRun },
   ]);
   publishNativeShellThread(sequence, record);
