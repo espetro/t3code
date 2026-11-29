@@ -4,9 +4,11 @@ import { Database } from "@cutils/sqlite/elf";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
+import * as NodeOs from "node:os";
 import type * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 
+import { DEFAULT_SERVER_CONFIG_JSON } from "./defaultServerConfig.ts";
 import { ensureFallback, fallbackActive, proxyHttp, proxyWebSocketUpgrade } from "./fallback.ts";
 import { SCHEMA_SNAPSHOT_SQL } from "./schemaSnapshot.ts";
 import {
@@ -130,6 +132,7 @@ const NATIVE_AUTH_SCOPES = [
   "access:read",
   "access:write",
   "relay:write",
+  "relay:configure",
 ] as const;
 
 const environmentIdPath = (baseDir: string) => NodePath.join(baseDir, "userdata", "environment-id");
@@ -500,6 +503,228 @@ const appendEvents = (
   }
 };
 
+const replaceTemplateStrings = (value: unknown, options: NativeRuntimeOptions) => {
+  if (typeof value === "string") {
+    return value
+      .split("__T3_CWD__")
+      .join(process.cwd())
+      .split("__T3_BASE__")
+      .join(options.baseDir)
+      .split("__T3_HOME__")
+      .join(NodeOs.homedir())
+      .split("__T3_HOSTNAME__")
+      .join(NodeOs.hostname());
+  }
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index++) {
+      value[index] = replaceTemplateStrings(value[index], options);
+    }
+    return value;
+  }
+  if (typeof value !== "object" || value === null) return value;
+  for (const key of Object.keys(value)) {
+    Reflect.set(value, key, replaceTemplateStrings(Reflect.get(value, key), options));
+  }
+  return value;
+};
+
+const replaceCheckedAt = (value: unknown, now: string) => {
+  if (Array.isArray(value)) {
+    for (const item of value) replaceCheckedAt(item, now);
+    return;
+  }
+  if (typeof value !== "object" || value === null) return;
+  for (const key of Object.keys(value)) {
+    const child = Reflect.get(value, key);
+    if (key === "checkedAt" && typeof child === "string") Reflect.set(value, key, now);
+    else replaceCheckedAt(child, now);
+  }
+};
+
+const defaultKeybindingsHash = "b43e2bddf68cace2476f2e70d1c6b4db028bcbc7d20efedf1474587b17faae22";
+
+const hasDefaultKeybindings = (baseDir: string): boolean => {
+  const file = NodePath.join(baseDir, "userdata", "keybindings.json");
+  if (!NodeFS.existsSync(file)) return true;
+  try {
+    return (
+      NodeCrypto.createHash("sha256").update(NodeFS.readFileSync(file)).digest("hex") ===
+      defaultKeybindingsHash
+    );
+  } catch {
+    return false;
+  }
+};
+
+const hasDefaultSettings = (baseDir: string): boolean => {
+  const file = NodePath.join(baseDir, "userdata", "settings.json");
+  if (!NodeFS.existsSync(file)) return true;
+  try {
+    const contents = NodeFS.readFileSync(file, "utf8").trim();
+    return contents === "" || contents === "{}";
+  } catch {
+    return false;
+  }
+};
+
+const binaryOnPath = (name: string): boolean => {
+  const pathValue = process.env.PATH ?? "";
+  const delimiter = process.platform === "win32" ? ";" : ":";
+  const extensions = process.platform === "win32" ? ["", ".exe", ".cmd", ".bat"] : [""];
+  for (const directory of pathValue.split(delimiter)) {
+    if (directory.length === 0) continue;
+    for (const extension of extensions) {
+      if (NodeFS.existsSync(NodePath.join(directory, `${name}${extension}`))) return true;
+    }
+  }
+  return false;
+};
+
+const canUseNativeServerConfig = (baseDir: string, payload: Record<string, unknown>): boolean =>
+  payload.workspaceSnapshotsOnDemand === true &&
+  hasDefaultSettings(baseDir) &&
+  hasDefaultKeybindings(baseDir) &&
+  !binaryOnPath("codex") &&
+  !binaryOnPath("claude");
+
+const nativeServerConfig = (options: NativeRuntimeOptions): Record<string, unknown> => {
+  const now = new Date().toISOString();
+  const config = replaceTemplateStrings(JSON.parse(DEFAULT_SERVER_CONFIG_JSON), options) as Record<
+    string,
+    unknown
+  >;
+  const environment = Reflect.get(config, "environment");
+  if (typeof environment === "object" && environment !== null) {
+    Reflect.set(environment, "environmentId", nativeEnvironmentId(options.baseDir));
+    Reflect.set(environment, "label", NodeOs.hostname());
+  }
+  Reflect.set(config, "auth", nativeAuthDescriptor(options));
+  Reflect.set(config, "cwd", process.cwd());
+  Reflect.set(
+    config,
+    "keybindingsConfigPath",
+    NodePath.join(options.baseDir, "userdata", "keybindings.json"),
+  );
+  const observability = Reflect.get(config, "observability");
+  if (typeof observability === "object" && observability !== null) {
+    Reflect.set(
+      observability,
+      "logsDirectoryPath",
+      NodePath.join(options.baseDir, "userdata", "logs"),
+    );
+  }
+  Reflect.set(config, "scratchWorkspaceRoot", NodePath.join(options.baseDir, "scratch"));
+  Reflect.set(config, "newProjectsRoot", NodePath.join(options.baseDir, "projects"));
+  Reflect.set(config, "serverTime", now);
+  replaceCheckedAt(config, now);
+  return config;
+};
+
+const nativeDeviceState = () => ({
+  supportsHostRetry: true,
+  supportsToolUpdate: true,
+  supportsToolInspection: true,
+  supportsEasHosts: true,
+  supportsSimlockHosts: true,
+  hostStatus: "disabled",
+  hostStatuses: {},
+  devices: [],
+  sessions: [],
+  onboardingCompleted: false,
+  agentAccessEnabled: false,
+  hubBasePath: "/api/device-hub",
+  revision: 0,
+  hosts: [
+    {
+      id: "local",
+      label: "This machine",
+      platforms: [
+        {
+          platform: "ios",
+          available: false,
+          reason: "iOS Simulators need macOS with Xcode.",
+        },
+        {
+          platform: "android",
+          available: false,
+          reason:
+            "Android SDK was not found. Install it with Android Studio or set ANDROID_HOME to your SDK directory.",
+        },
+      ],
+      tools: {
+        hub: { requiredVersion: "0.26.1", installedVersions: [], runningVersion: null },
+        agent: { requiredVersion: "0.21.41", installedVersions: [], runningVersion: null },
+      },
+      hubInstalled: false,
+      agentDeviceInstalled: false,
+      kind: "local",
+    },
+  ],
+  easHosts: [],
+  simlockHosts: [],
+});
+
+const canUseNativeDeviceState = (): boolean =>
+  process.platform === "linux" &&
+  (process.env.ANDROID_HOME === undefined || process.env.ANDROID_HOME.length === 0) &&
+  (process.env.ANDROID_SDK_ROOT === undefined || process.env.ANDROID_SDK_ROOT.length === 0);
+
+const nativeLifecycleEvents = (options: NativeRuntimeOptions): Array<Record<string, unknown>> => {
+  const config = nativeServerConfig(options);
+  const environment = Reflect.get(config, "environment");
+  const projectName = NodePath.basename(process.cwd()) || "T3 Code";
+  return [
+    {
+      version: 1,
+      sequence: 1,
+      type: "welcome",
+      payload: { environment, cwd: process.cwd(), projectName },
+    },
+    {
+      version: 1,
+      sequence: 2,
+      type: "ready",
+      payload: { at: new Date().toISOString(), environment },
+    },
+  ];
+};
+
+const nativeAuthAccessSnapshot = () => {
+  const now = new Date().toISOString();
+  return {
+    version: 1,
+    revision: 1,
+    type: "snapshot",
+    payload: {
+      pairingLinks: [],
+      clientSessions: [
+        {
+          sessionId: `native-${NodeCrypto.randomBytes(32).toString("hex")}`,
+          subject: "native-browser-session",
+          scopes: [
+            "orchestration:read",
+            "orchestration:operate",
+            "terminal:operate",
+            "relay:read",
+            "access:read",
+            "access:write",
+            "relay:write",
+          ],
+          permissions: NATIVE_AUTH_SCOPES,
+          method: "browser-session-cookie",
+          client: { label: "Browser session", deviceType: "unknown" },
+          issuedAt: now,
+          expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+          lastConnectedAt: now,
+          connected: true,
+          current: true,
+        },
+      ],
+      connectDevices: [],
+    },
+  };
+};
+
 const bearerToken = (header: string | undefined): string => {
   const match = /^Bearer\s+(\S+)/i.exec(header ?? "");
   return match === null ? "" : String(match[1]);
@@ -774,6 +999,71 @@ const handleRpcMessage = (
     handleSubscribe(socket, options.baseDir, requestId, payload);
     return;
   }
+  if (method === "subscribeServerConfig") {
+    if (!canUseNativeServerConfig(options.baseDir, payload)) {
+      closeForFallback(socket, options, ticket);
+      return;
+    }
+    sendChunk(socket, requestId, [
+      { version: 1, type: "snapshot", config: nativeServerConfig(options) },
+    ]);
+    if (payload.usageLimitSources === true) {
+      sendChunk(socket, requestId, [
+        { version: 1, type: "usageLimitSourcesUpdated", payload: { sources: [] } },
+      ]);
+    }
+    if (payload.environmentThemes === true) {
+      sendChunk(socket, requestId, [
+        { version: 1, type: "environmentThemesUpdated", payload: { themes: [] } },
+      ]);
+    }
+    return;
+  }
+  if (method === "subscribeServerLifecycle") {
+    sendChunk(socket, requestId, nativeLifecycleEvents(options));
+    return;
+  }
+  if (method === "subscribeDeviceState") {
+    if (!canUseNativeDeviceState()) {
+      closeForFallback(socket, options, ticket);
+      return;
+    }
+    sendChunk(socket, requestId, [nativeDeviceState()]);
+    return;
+  }
+  if (method === "orchestration.subscribeShell") {
+    if (hasShellState(options.baseDir)) {
+      closeForFallback(socket, options, ticket);
+      return;
+    }
+    sendChunk(socket, requestId, [{ kind: "synchronized" }]);
+    return;
+  }
+  if (method === "subscribeProjectClones") {
+    sendChunk(socket, requestId, [[]]);
+    return;
+  }
+  if (method === "subscribeAuthAccess") {
+    sendChunk(socket, requestId, [nativeAuthAccessSnapshot()]);
+    return;
+  }
+  if (method === "server.refreshProviders") {
+    if (typeof payload.instanceId === "string" || typeof payload.cwd === "string") {
+      closeForFallback(socket, options, ticket);
+      return;
+    }
+    const config = nativeServerConfig(options);
+    sendSuccess(socket, requestId, { providers: Reflect.get(config, "providers") ?? [] });
+    return;
+  }
+  if (method === "agentSessions.scan") {
+    sendSuccess(socket, requestId, { candidates: [], scannedAt: new Date().toISOString() });
+    return;
+  }
+  if (method === "preview.reportProfiles" || method === "server.reportClientActivity") {
+    sendSuccess(socket, requestId, null);
+    return;
+  }
   if (method === DISPATCH_COMMAND) {
     handleDispatch(socket, options, ticket, requestId, payload);
     return;
@@ -964,6 +1254,16 @@ export const listenLean = (options: {
           "text/plain; charset=utf-8",
         );
       });
+      return;
+    }
+    if (
+      request.method === "POST" &&
+      (url.pathname === "/api/observability/v1/traces" ||
+        url.pathname === "/api/observability/v1/metrics" ||
+        url.pathname === "/api/observability/v1/logs")
+    ) {
+      response.writeHead(204);
+      response.end();
       return;
     }
     if (request.method === "GET" && url.pathname === "/api/orchestration/shell") {

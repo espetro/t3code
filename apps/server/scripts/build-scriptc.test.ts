@@ -74,6 +74,20 @@ it("serves native browser bootstrap auth and trusts fallback only behind the fro
   expect(leanServe).toContain("/api/orchestration/shell");
   expect(leanServe).toContain("emptyShellSnapshot");
   expect(leanServe).toContain("hasShellState");
+  expect(leanServe).toContain("subscribeServerConfig");
+  expect(leanServe).toContain("subscribeServerLifecycle");
+  expect(leanServe).toContain("subscribeDeviceState");
+  expect(leanServe).toContain("subscribeProjectClones");
+  expect(leanServe).toContain("subscribeAuthAccess");
+  expect(leanServe).toContain("agentSessions.scan");
+  expect(leanServe).toContain("/api/observability/v1/traces");
+
+  const defaultConfig = read("../src/native/defaultServerConfig.ts");
+  expect(defaultConfig).toContain("DEFAULT_SERVER_CONFIG_JSON");
+  expect(defaultConfig).toContain("__T3_HOME__");
+  expect(defaultConfig).toContain("__T3_BASE__");
+  expect(defaultConfig).not.toContain("/home/ubuntu");
+  expect(defaultConfig).not.toContain("devin-box");
 
   const sessionFile = read("../src/native/sessionFile.ts");
   expect(sessionFile).toContain("expiresAt");
