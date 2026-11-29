@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off -- Native host binds node:http directly.
 /// <reference path="./sqliteShims.d.ts" />
 import { Database } from "@cutils/sqlite/elf";
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
@@ -506,6 +507,14 @@ const writeNativeShellState = (baseDir: string, state: NativeShellState) => {
   if (!nativeShellExitHookInstalled) {
     nativeShellExitHookInstalled = true;
     process.once("exit", flushAllNativeShellStates);
+    // The exit hook does not run for signal termination in every embedder, so flush
+    // explicitly before exiting on the common shutdown signals.
+    for (const signal of ["SIGINT", "SIGTERM"] as const) {
+      process.once(signal, () => {
+        flushAllNativeShellStates();
+        process.exit(128 + (signal === "SIGINT" ? 2 : 15));
+      });
+    }
   }
 };
 
@@ -2197,11 +2206,76 @@ const STATIC_TYPES: Record<string, string> = {
   ".woff2": "font/woff2",
 };
 
+const lazyStaticRoots: Array<string> = [];
+
 const staticRoots = (): ReadonlyArray<string> =>
   [
     NodePath.join(process.cwd(), "client"),
     NodePath.join(NodePath.dirname(process.execPath), "client"),
+    ...lazyStaticRoots,
   ].filter((root) => NodeFS.existsSync(NodePath.join(root, "index.html")));
+
+// Web assets dominate the distribution (~100 MiB compressed) while the core is a few MiB,
+// so the client can ship separately: when no bundled client exists, download the versioned
+// tarball once and serve it from the cache afterwards.
+const ensureLazyClientAssets = async (baseDir: string): Promise<void> => {
+  if (staticRoots().length > 0) return;
+  const url = process.env.T3_CLIENT_URL ?? "";
+  const cacheDir = NodePath.join(baseDir, "client-cache");
+  const finalDir = NodePath.join(cacheDir, "current");
+  const markerPath = NodePath.join(finalDir, ".url");
+  // A previously cached client is always better than none; a configured URL refreshes the
+  // cache whenever it changes, which is how versioned upgrades invalidate it.
+  if (NodeFS.existsSync(NodePath.join(finalDir, "index.html"))) {
+    const marker = NodeFS.existsSync(markerPath) ? NodeFS.readFileSync(markerPath, "utf8") : "";
+    if (url.length === 0 || marker === url) {
+      lazyStaticRoots.push(finalDir);
+      return;
+    }
+  }
+  if (url.length === 0) return;
+  const tmpDir = NodePath.join(cacheDir, "download");
+  NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+  NodeFS.mkdirSync(tmpDir, { recursive: true });
+  process.stdout.write(`Downloading web client assets from ${url} ...\n`);
+  const ok = await new Promise<boolean>((resolve) => {
+    const child = NodeChildProcess.spawn(
+      "sh",
+      ["-c", "curl -fsSL \"$0\" | tar xz -C \"$1\"", url, tmpDir],
+      { stdio: ["ignore", "ignore", "inherit"] },
+    );
+    child.once("error", () => resolve(false));
+    child.once("exit", (code) => resolve(code === 0));
+  });
+  if (!ok) {
+    process.stderr.write("Web client download failed; asset requests will not be served.\n");
+    return;
+  }
+  let extracted = tmpDir;
+  if (!NodeFS.existsSync(NodePath.join(extracted, "index.html"))) {
+    const entries = NodeFS.readdirSync(tmpDir);
+    const only = entries.length === 1 ? entries[0] : undefined;
+    const nested = only === undefined ? "" : NodePath.join(tmpDir, only);
+    if (nested.length > 0 && NodeFS.existsSync(NodePath.join(nested, "index.html"))) {
+      extracted = nested;
+    }
+  }
+  if (!NodeFS.existsSync(NodePath.join(extracted, "index.html"))) {
+    process.stderr.write("Web client archive did not contain index.html at its root.\n");
+    return;
+  }
+  NodeFS.rmSync(finalDir, { recursive: true, force: true });
+  NodeFS.mkdirSync(cacheDir, { recursive: true });
+  if (extracted === tmpDir) {
+    NodeFS.renameSync(tmpDir, finalDir);
+  } else {
+    NodeFS.renameSync(extracted, finalDir);
+    NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  NodeFS.writeFileSync(markerPath, url);
+  lazyStaticRoots.push(finalDir);
+  process.stdout.write("Web client assets cached.\n");
+};
 
 const staticFile = (pathname: string): string | undefined => {
   for (const root of staticRoots()) {
@@ -2521,6 +2595,7 @@ export const runLeanServe = async (options: {
   readonly desktopTelemetryControlFd?: number;
 }) => {
   const token = issueNativeSession(options.baseDir);
+  await ensureLazyClientAssets(options.baseDir);
   const server = listenLean(options);
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);

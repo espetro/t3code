@@ -9,7 +9,8 @@ const serverDir = NodePath.resolve(NodeURL.fileURLToPath(new URL("..", import.me
 const distDir = NodePath.join(serverDir, "dist");
 const platform = `${process.platform}-${process.arch}`;
 const includeNodeRuntime = process.env.T3_PACKAGE_NODE_RUNTIME !== "0";
-const runtimeFlavor = includeNodeRuntime ? "standalone" : "system-node";
+const includeClient = process.env.T3_PACKAGE_CLIENT !== "0";
+const runtimeFlavor = `${includeNodeRuntime ? "standalone" : "system-node"}${includeClient ? "" : "-core"}`;
 const packageDir = NodePath.join(distDir, `t3-native-${platform}-${runtimeFlavor}`);
 const archive = NodePath.join(distDir, `t3-native-${platform}-${runtimeFlavor}.tar.gz`);
 const zstdArchive = NodePath.join(distDir, `t3-native-${platform}-${runtimeFlavor}.tar.zst`);
@@ -41,7 +42,7 @@ const bytesIn = (directory: string): number => {
 };
 
 const main = () => {
-  for (const required of ["t3", "bin.mjs", "client/index.html"]) {
+  for (const required of ["t3", "bin.mjs", ...(includeClient ? ["client/index.html"] : [])]) {
     if (!NodeFS.existsSync(NodePath.join(distDir, required))) {
       throw new Error(`Missing ${required}; run node scripts/build-scriptc.ts first.`);
     }
@@ -57,7 +58,9 @@ const main = () => {
     if (!entry.endsWith(".mjs") && !entry.endsWith(".cjs") && !entry.endsWith(".ts")) continue;
     copyFile(NodePath.join(distDir, entry), NodePath.join(packageDir, entry));
   }
-  copyDirectory(NodePath.join(distDir, "client"), NodePath.join(packageDir, "client"));
+  if (includeClient) {
+    copyDirectory(NodePath.join(distDir, "client"), NodePath.join(packageDir, "client"));
+  }
 
   if (includeNodeRuntime) {
     copyFile(process.execPath, NodePath.join(packageDir, "node"));
