@@ -10,6 +10,7 @@ it("builds the lean native entry beside the compatibility-server bundle", () => 
   expect(script).toContain('run(vpBin, ["pack"])');
   expect(script).toContain('"build"');
   expect(script).toContain("binScriptc.ts");
+  expect(script).toContain('--optimization=${process.env.SCRIPTC_OPTIMIZATION ?? "release"}');
   expect(script).toContain("--npm-static");
   expect(script).toContain("@cutils/sqlite");
   expect(script).toContain("--ffi");

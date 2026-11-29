@@ -51,7 +51,7 @@ run(
   [
     "build",
     entry,
-    `--optimization=${process.env.SCRIPTC_OPTIMIZATION ?? "dev"}`,
+    `--optimization=${process.env.SCRIPTC_OPTIMIZATION ?? "release"}`,
     "--npm-static",
     "@cutils/sqlite",
     "--ffi",
