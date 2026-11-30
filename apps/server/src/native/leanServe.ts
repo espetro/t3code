@@ -1191,6 +1191,34 @@ const nativeServerConfig = (options: NativeRuntimeOptions): Record<string, unkno
       skills: [],
     });
   }
+  const aiConfig = nativeAiConfig();
+  if (aiConfig !== undefined && Array.isArray(providers)) {
+    providers.splice(1, 0, {
+      instanceId: "openaiCompatible",
+      driver: "openaiCompatible",
+      displayName: "OpenAI-compatible",
+      showInteractionModeToggle: false,
+      reportsContextWindow: false,
+      supportedRuntimeModes: ["full-access"],
+      enabled: true,
+      installed: true,
+      version: "native",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: now,
+      models: [
+        {
+          slug: aiConfig.model,
+          name: aiConfig.model,
+          isCustom: false,
+          isDefault: true,
+          capabilities: null,
+        },
+      ],
+      slashCommands: [],
+      skills: [],
+    });
+  }
   const settings = Reflect.get(config, "settings");
   if (typeof settings === "object" && settings !== null) {
     const instances = Reflect.get(settings, "providerInstances");
@@ -1202,6 +1230,19 @@ const nativeServerConfig = (options: NativeRuntimeOptions): Record<string, unkno
       Reflect.set(instances, "devReplay", {
         driver: "acpRegistry",
         displayName: "Replay (dev)",
+        enabled: true,
+        config: { source: "local" },
+      });
+    }
+    if (
+      typeof instances === "object" &&
+      instances !== null &&
+      aiConfig !== undefined &&
+      Reflect.get(instances, "openaiCompatible") === undefined
+    ) {
+      Reflect.set(instances, "openaiCompatible", {
+        driver: "openaiCompatible",
+        displayName: "OpenAI-compatible",
         enabled: true,
         config: { source: "local" },
       });
@@ -1691,9 +1732,16 @@ const completeNativeAssistantTurn = async (
       ? String(Reflect.get(projectRow, "workspaceRoot"))
       : NodePath.join(baseDir, "scratch");
   NodeFS.mkdirSync(workspace, { recursive: true });
+  const providerInstance = String(Reflect.get(thread, "providerInstanceId") ?? "devReplay");
+  const useAgent = aiConfig !== undefined && providerInstance !== "devReplay";
   const result =
-    aiConfig === undefined
-      ? await fetchNativeAssistantText(history, emitPartial)
+    !useAgent
+      ? providerInstance === "devReplay"
+        ? {
+            text: `Replay (dev) received: ${history[history.length - 1]?.content ?? ""}`,
+            error: false,
+          }
+        : await fetchNativeAssistantText(history, emitPartial)
       : await (async () => {
           const toolItems: Array<Record<string, unknown>> = [];
           const agentResult = await runNativeAgentTurn({
