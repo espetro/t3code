@@ -2287,7 +2287,9 @@ const handleDispatch = (
     });
     Reflect.set(thread, "latestUserMessageAt", now);
     const titleSeed = payload.titleSeed;
-    if (typeof titleSeed === "string" && titleSeed.length > 0)
+    // Title seeding is first-message only: later messages never rewrite the
+    // title the user or the first seed already chose.
+    if (typeof titleSeed === "string" && titleSeed.length > 0 && ordinal === 1)
       Reflect.set(thread, "title", titleSeed);
     const sequence = appendNativeThreadEvents(options.baseDir, state, record, [
       { type: "message.updated", payload: userMessage },
