@@ -1,8 +1,7 @@
 import { doctorCommand } from "./cli/doctor.ts";
 import { policyCommand } from "./cli/policy.ts";
-import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import { runMain as nativeRunMain } from "./native/platform/nativeServices.ts";
+import { layerNativeCrypto, layerNativeServices } from "./native/platform/nativeServices.ts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { Argument, Command } from "effect/cli";
@@ -43,7 +42,10 @@ import { traceCommand } from "./cli/trace.ts";
 import { triageCommand } from "./cli/triage.ts";
 import { connectCommand, statusCommand, upCommand } from "./cli/up.ts";
 
-const layerCliRuntime = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer);
+// scriptc: the vendored native platform services replace @effect/platform-node here;
+// behavior under Node is identical (same node builtins), and the graph compiles natively.
+// Gaps vs NodeServices.layer: ChildProcessSpawner and Stdio are not yet implemented natively.
+const layerCliRuntime = Layer.mergeAll(layerNativeServices, layerNativeCrypto, NetService.layer);
 
 const connectPublicConfigMissingMessage =
   "T3 Connect commands are unavailable: this build is missing T3 Connect public configuration.";
@@ -144,6 +146,6 @@ export function runCli() {
     ),
     Effect.scoped,
     Effect.provide(layerCliRuntime),
-    NodeRuntime.runMain,
+    nativeRunMain,
   );
 }

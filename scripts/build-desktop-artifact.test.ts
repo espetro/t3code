@@ -572,6 +572,44 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     }),
   );
 
+  it.effect("exposes the scriptc native backend as an executable resource when staged", () =>
+    Effect.gen(function* () {
+      const linux = yield* createBuildConfig(
+        "linux",
+        "AppImage",
+        "0.0.33",
+        false,
+        false,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        true,
+      );
+      const win = yield* createBuildConfig(
+        "win",
+        "nsis",
+        "0.0.33",
+        false,
+        false,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        true,
+      );
+
+      assert.deepInclude(linux.extraResources, {
+        from: "apps/desktop/prod-resources/t3-native/t3",
+        to: "t3",
+      });
+      assert.deepInclude(win.extraResources, {
+        from: "apps/desktop/prod-resources/t3-native/t3.exe",
+        to: "t3.exe",
+      });
+    }),
+  );
+
   it.effect("packages every platform with Node inspector flags off and run-as-Node left on", () =>
     Effect.gen(function* () {
       const fuses = (platform: "mac" | "linux" | "win", target: string, signed: boolean) =>
