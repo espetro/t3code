@@ -13,12 +13,12 @@ import { DEFAULT_SERVER_CONFIG_JSON } from "./defaultServerConfig.ts";
 import { ensureFallback, fallbackActive, proxyHttp, proxyWebSocketUpgrade } from "./fallback.ts";
 import { SCHEMA_SNAPSHOT_SQL } from "./schemaSnapshot.ts";
 import {
-  consumeNativePairingCredential,
-  findNativeSession,
-  hasNativeSession,
-  issueNativeAccessToken,
-  issueNativeSession,
-} from "./sessionFile.ts";
+  consumePairingLink,
+  createPairingLink,
+  ensureAuthSchema,
+  issueAuthSession,
+  verifyAuthSessionToken,
+} from "./authStore.ts";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const SUBSCRIBE_THREAD = "orchestration.subscribeThread";
@@ -133,7 +133,8 @@ const hasDesktopBootstrapToken = (options: NativeRuntimeOptions, token: string):
 };
 
 const hasNativeAccess = (options: NativeRuntimeOptions, token: string): boolean =>
-  hasNativeSession(options.baseDir, token) || hasDesktopBootstrapToken(options, token);
+  verifyAuthSessionToken(options.baseDir, token) !== undefined ||
+  hasDesktopBootstrapToken(options, token);
 
 const desktopReadinessProof = (secret: string, challenge: string): string =>
   hmacHex(secret, `t3-desktop-readiness:${challenge}`);
@@ -315,7 +316,8 @@ const handleTokenExchange = async (
     sendAuthInvalid(response);
     return;
   }
-  const issued = issueNativeAccessToken(options.baseDir);
+  const issuedSession = issueAuthSession(options.baseDir, { ttlMs: 3600 * 1000 });
+  const issued = { token: issuedSession.token, expiresIn: 3600 };
   const requestedScope = form.get("scope");
   sendHttp(
     response,
@@ -350,14 +352,19 @@ const handleBrowserSession = async (
   } catch {
     // Invalid JSON is an invalid credential below.
   }
-  // A pairing credential is a one-time token consumed on exchange; a session
-  // token also passes so the reusable development credential keeps working.
-  const consumed = consumeNativePairingCredential(options.baseDir, credential);
-  if (!consumed && !hasNativeAccess(options, credential)) {
+  // A pairing credential is a one-time grant consumed on exchange. A still-valid
+  // session token also passes so an already paired client can re-exchange.
+  const grant = consumePairingLink(options.baseDir, credential);
+  if (grant === undefined && !hasNativeAccess(options, credential)) {
     sendAuthInvalid(response);
     return;
   }
-  const issued = issueNativeAccessToken(options.baseDir, 30 * 24 * 60 * 60);
+  const issuedSession = issueAuthSession(options.baseDir, {
+    method: "browser-session-cookie",
+    ...(grant === undefined ? {} : { subject: grant.subject, scopes: grant.scopes }),
+    ttlMs: 30 * 24 * 60 * 60 * 1000,
+  });
+  const issued = { token: issuedSession.token, expiresIn: 30 * 24 * 60 * 60 };
   const expiresAt = new Date(Date.now() + issued.expiresIn * 1000);
   const payload = JSON.stringify({
     authenticated: true,
@@ -392,7 +399,7 @@ const handleAuthSession = (
     sendHttp(response, 200, JSON.stringify({ authenticated: false, auth }), "application/json");
     return;
   }
-  const stored = findNativeSession(options.baseDir, token);
+  const stored = verifyAuthSessionToken(options.baseDir, token);
   const sessionMethod = bearer.length > 0 ? "bearer-access-token" : "browser-session-cookie";
   sendHttp(
     response,
@@ -2897,7 +2904,12 @@ export const runLeanServe = async (options: {
   readonly desktopReadinessSecret?: string;
   readonly desktopTelemetryControlFd?: number;
 }) => {
-  const token = issueNativeSession(options.baseDir);
+  ensureAuthSchema(options.baseDir);
+  const bootstrapLink = createPairingLink(options.baseDir, {
+    subject: "administrative-bootstrap",
+    ttlMs: 24 * 60 * 60 * 1000,
+  });
+  const token = bootstrapLink.credential;
   await ensureLazyClientAssets(options.baseDir);
   const server = listenLean(options);
   await new Promise<void>((resolve, reject) => {

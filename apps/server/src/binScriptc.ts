@@ -7,14 +7,13 @@ import * as NodePath from "node:path";
 import { QrCode } from "@t3tools/shared/qrCode";
 
 import {
-  issueNativeDetailedSession,
-  issueNativePairingCredential,
-  issueNativeSession,
-  listNativePairingCredentials,
-  listNativeSessions,
-  revokeNativePairingCredential,
-  revokeNativeSession,
-} from "./native/sessionFile.ts";
+  createPairingLink,
+  issueAuthSession,
+  listAuthSessions,
+  listPairingLinks,
+  revokeAuthSession,
+  revokePairingLink,
+} from "./native/authStore.ts";
 import { runLeanServe } from "./native/leanServe.ts";
 
 interface DesktopBootstrap {
@@ -165,7 +164,7 @@ const runNativePair = (args: ReadonlyArray<string>): number => {
     process.stderr.write("No running T3 Code server found.\n");
     return 1;
   }
-  const token = issueNativePairingCredential(baseDir, {}).credential;
+  const token = createPairingLink(baseDir, {}).credential;
   const pairingUrl = `${origin}/pair#token=${token}`;
   const appLink = `t3code://pair?pairingUrl=${encodeURIComponent(pairingUrl)}`;
   process.stdout.write(
@@ -272,15 +271,15 @@ const runNativeAuthPairing = (args: ReadonlyArray<string>): number => {
     const scopes = scopesValue !== undefined
       ? scopesValue.split(",").map((scope) => scope.trim()).filter((scope) => scope.length > 0)
       : AUTH_STANDARD_CLIENT_SCOPES;
-    const credential = issueNativePairingCredential(baseDir, {
+    const credential = createPairingLink(baseDir, {
       ...(label === undefined ? {} : { label }),
       scopes,
-      ...(expiresAt === undefined ? {} : { expiresAt }),
+      ...(expiresAt === undefined ? {} : { ttlMs: expiresAt - Date.now() }),
     });
     const pairUrl = baseUrl !== undefined && baseUrl.length > 0
       ? `${baseUrl.replace(/\/$/, "")}/pair#token=${credential.credential}`
       : undefined;
-    const expires = credential.expiresAt ?? 0;
+    const expires = credential.expiresAt;
     if (json) {
       process.stdout.write(`${JSON.stringify({
         id: credential.id,
@@ -303,14 +302,14 @@ const runNativeAuthPairing = (args: ReadonlyArray<string>): number => {
     return 0;
   }
   if (sub === "list") {
-    const credentials = listNativePairingCredentials(baseDir);
+    const credentials = listPairingLinks(baseDir);
     if (json) {
       process.stdout.write(`${JSON.stringify(credentials.map((row) => ({
         id: row.id,
         ...(row.label === undefined ? {} : { label: row.label }),
-        scopes: row.scopes ?? [],
-        createdAt: iso(row.createdAt ?? 0),
-        expiresAt: iso(row.expiresAt ?? 0),
+        scopes: row.scopes,
+        createdAt: iso(row.createdAt),
+        expiresAt: iso(row.expiresAt),
       })), null, 2)}\n`);
       return 0;
     }
@@ -322,10 +321,10 @@ const runNativeAuthPairing = (args: ReadonlyArray<string>): number => {
       credentials
         .map((row) =>
           [
-            `${row.id}${row.label !== undefined ? ` (${row.label})` : ""}`,
-            `  scopes: ${(row.scopes ?? []).join(" ")}`,
-            `  created: ${iso(row.createdAt ?? 0)}`,
-            `  expires: ${iso(row.expiresAt ?? 0)}`,
+            `${row.id}${row.label !== null ? ` (${row.label})` : ""}`,
+            `  scopes: ${row.scopes.join(" ")}`,
+            `  created: ${iso(row.createdAt)}`,
+            `  expires: ${iso(row.expiresAt)}`,
           ].join("\n"),
         )
         .join("\n\n") + "\n",
@@ -338,7 +337,7 @@ const runNativeAuthPairing = (args: ReadonlyArray<string>): number => {
       process.stderr.write("Usage: t3 auth pairing revoke <id>\n");
       return 1;
     }
-    const revoked = revokeNativePairingCredential(baseDir, id);
+    const revoked = revokePairingLink(baseDir, id);
     process.stdout.write(
       revoked
         ? `Revoked pairing credential ${id}.\n`
@@ -371,21 +370,22 @@ const runNativeAuthSession = (args: ReadonlyArray<string>): number => {
     const scopes = scopesValue !== undefined
       ? scopesValue.split(",").map((scope) => scope.trim()).filter((scope) => scope.length > 0)
       : AUTH_STANDARD_CLIENT_SCOPES;
-    const session = issueNativeDetailedSession(baseDir, {
+    const session = issueAuthSession(baseDir, {
       ...(label === undefined ? {} : { label }),
       ...(subject === undefined ? {} : { subject }),
       scopes,
-      ...(expiresAt === undefined ? {} : { expiresAt }),
+      ...(expiresAt === undefined ? {} : { ttlMs: expiresAt - Date.now() }),
+      deviceType: "bot",
     });
     if (args.includes("--token-only")) {
       process.stdout.write(`${session.token}\n`);
       return 0;
     }
-    const sessionId = session.sessionId ?? "";
-    const sessionScopes = session.scopes ?? [];
-    const sessionSubject = session.subject ?? "native-cli";
-    const client = nativeClientLine(session.label);
-    const expires = session.expiresAt ?? 0;
+    const sessionId = session.sessionId;
+    const sessionScopes = session.scopes;
+    const sessionSubject = session.subject;
+    const client = nativeClientLine(label);
+    const expires = session.expiresAt;
     if (json) {
       process.stdout.write(`${JSON.stringify({
         sessionId,
@@ -393,7 +393,7 @@ const runNativeAuthSession = (args: ReadonlyArray<string>): number => {
         method: "bearer-access-token",
         scopes: sessionScopes,
         subject: sessionSubject,
-        client: { ...(session.label === undefined ? {} : { label: session.label }), deviceType: "unknown" },
+        client: { ...(label === undefined ? {} : { label }), deviceType: "bot" },
         expiresAt: iso(expires),
       }, null, 2)}\n`);
       return 0;
@@ -411,17 +411,17 @@ const runNativeAuthSession = (args: ReadonlyArray<string>): number => {
     return 0;
   }
   if (sub === "list") {
-    const detailed = listNativeSessions(baseDir).filter((row) => row.sessionId !== undefined);
+    const detailed = listAuthSessions(baseDir);
     if (json) {
       process.stdout.write(`${JSON.stringify(detailed.map((row) => ({
         sessionId: row.sessionId,
-        method: row.method ?? "bearer-access-token",
-        scopes: row.scopes ?? [],
-        subject: row.subject ?? "native-cli",
-        client: { ...(row.label === undefined ? {} : { label: row.label }), deviceType: "unknown" },
+        method: row.method,
+        scopes: row.scopes,
+        subject: row.subject,
+        client: { ...(row.label === null ? {} : { label: row.label }), deviceType: row.deviceType },
         connected: false,
-        issuedAt: iso(row.issuedAt ?? 0),
-        expiresAt: iso(row.expiresAt ?? 0),
+        issuedAt: iso(row.issuedAt),
+        expiresAt: iso(row.expiresAt),
         lastConnectedAt: null,
       })), null, 2)}\n`);
       return 0;
@@ -434,14 +434,14 @@ const runNativeAuthSession = (args: ReadonlyArray<string>): number => {
       detailed
         .map((row) =>
           [
-            `${row.sessionId ?? ""}`,
-            `  scopes: ${(row.scopes ?? []).join(" ")}`,
-            `  method: ${row.method ?? "bearer-access-token"}`,
-            `  subject: ${row.subject ?? "native-cli"}`,
-            `  client: ${nativeClientLine(row.label)}`,
-            `  issued: ${iso(row.issuedAt ?? 0)}`,
+            `${row.sessionId}`,
+            `  scopes: ${row.scopes.join(" ")}`,
+            `  method: ${row.method}`,
+            `  subject: ${row.subject}`,
+            `  client: ${nativeClientLine(row.label ?? undefined)}`,
+            `  issued: ${iso(row.issuedAt)}`,
             `  last connected: never`,
-            `  expires: ${iso(row.expiresAt ?? 0)}`,
+            `  expires: ${iso(row.expiresAt)}`,
           ].join("\n"),
         )
         .join("\n\n") + "\n",
@@ -454,7 +454,7 @@ const runNativeAuthSession = (args: ReadonlyArray<string>): number => {
       process.stderr.write("Usage: t3 auth session revoke <session-id>\n");
       return 1;
     }
-    const revoked = revokeNativeSession(baseDir, sessionId);
+    const revoked = revokeAuthSession(baseDir, sessionId);
     process.stdout.write(
       revoked
         ? `Revoked session ${sessionId}.\n`
@@ -490,7 +490,7 @@ const main = async () => {
     return;
   }
   if (args[0] === "auth" && args[1] === "session" && args[2] === "issue" && args.length === 3) {
-    process.stdout.write(`${issueNativeSession(serveFlags(args).baseDir)}\n`);
+    process.stdout.write(`${issueAuthSession(serveFlags(args).baseDir).token}\n`);
     return;
   }
   if (args[0] === "auth" && args[1] === "session") {
