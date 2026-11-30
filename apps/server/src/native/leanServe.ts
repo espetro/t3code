@@ -20,6 +20,7 @@ import {
   verifyAuthSessionToken,
 } from "./authStore.ts";
 import { runNativeAgentTurn } from "./nativeAgent.ts";
+import { spawnClaudeTurn } from "./nativeClaudeProvider.ts";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const SUBSCRIBE_THREAD = "orchestration.subscribeThread";
@@ -1128,8 +1129,7 @@ const canUseNativeServerConfig = (baseDir: string, payload: Record<string, unkno
   payload.workspaceSnapshotsOnDemand === true &&
   hasDefaultSettings(baseDir) &&
   hasDefaultKeybindings(baseDir) &&
-  !binaryOnPath("codex") &&
-  !binaryOnPath("claude");
+  !binaryOnPath("codex");
 
 const nativeServerConfig = (options: NativeRuntimeOptions): Record<string, unknown> => {
   const now = new Date().toISOString();
@@ -1219,9 +1219,45 @@ const nativeServerConfig = (options: NativeRuntimeOptions): Record<string, unkno
       skills: [],
     });
   }
+  if (Array.isArray(providers) && binaryOnPath("claude")) {
+    providers.splice(1, 0, {
+      instanceId: "claude",
+      driver: "claudeAgent",
+      displayName: "Claude Code",
+      showInteractionModeToggle: false,
+      reportsContextWindow: true,
+      supportedRuntimeModes: ["full-access", "supervised"],
+      enabled: true,
+      installed: true,
+      version: "native",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: now,
+      models: [
+        { slug: "sonnet", name: "Sonnet", isCustom: false, isDefault: true, capabilities: null },
+        { slug: "opus", name: "Opus", isCustom: false, isDefault: false, capabilities: null },
+        { slug: "haiku", name: "Haiku", isCustom: false, isDefault: false, capabilities: null },
+      ],
+      slashCommands: [],
+      skills: [],
+    });
+  }
   const settings = Reflect.get(config, "settings");
   if (typeof settings === "object" && settings !== null) {
     const instances = Reflect.get(settings, "providerInstances");
+    if (
+      typeof instances === "object" &&
+      instances !== null &&
+      binaryOnPath("claude") &&
+      Reflect.get(instances, "claude") === undefined
+    ) {
+      Reflect.set(instances, "claude", {
+        driver: "claudeAgent",
+        displayName: "Claude Code",
+        enabled: true,
+        config: { source: "local" },
+      });
+    }
     if (
       typeof instances === "object" &&
       instances !== null &&
@@ -1733,9 +1769,58 @@ const completeNativeAssistantTurn = async (
       : NodePath.join(baseDir, "scratch");
   NodeFS.mkdirSync(workspace, { recursive: true });
   const providerInstance = String(Reflect.get(thread, "providerInstanceId") ?? "devReplay");
-  const useAgent = aiConfig !== undefined && providerInstance !== "devReplay";
-  const result =
-    !useAgent
+  const useClaude = providerInstance === "claude" && binaryOnPath("claude");
+  const useAgent = !useClaude && aiConfig !== undefined && providerInstance !== "devReplay";
+  const claudeModel = (() => {
+    const selection = Reflect.get(thread, "modelSelection");
+    const model =
+      typeof selection === "object" && selection !== null ? Reflect.get(selection, "model") : undefined;
+    return typeof model === "string" && model !== "replay" ? model : undefined;
+  })();
+  const result = useClaude
+    ? await (async () => {
+        const priorSession = Reflect.get(thread, "activeProviderThreadId");
+        const claudeResult = await spawnClaudeTurn({
+          cwd: workspace,
+          prompt: history[history.length - 1]?.content ?? "",
+          ...(claudeModel === undefined ? {} : { model: claudeModel }),
+          ...(typeof priorSession === "string" && priorSession.length > 0
+            ? { sessionId: priorSession }
+            : {}),
+          runtimeMode: String(Reflect.get(thread, "runtimeMode") ?? "full-access"),
+          onText: emitPartial,
+          onToolEvent: (event) => {
+            const itemNow = nowIso();
+            const item: Record<string, unknown> = {
+              ...nativeTurnItemBase(
+                NodeCrypto.randomUUID(),
+                threadId,
+                runId,
+                record.turnItems.length,
+                itemNow,
+              ),
+              ...(event.kind === "command"
+                ? { type: "command_execution", input: event.detail, title: event.title }
+                : event.kind === "file-change"
+                  ? { type: "file_change", fileName: event.detail, title: event.title }
+                  : { type: "command_execution", input: event.detail, title: event.title }),
+            };
+            record.turnItems.push(item);
+            const toolSequence = appendNativeThreadEvents(
+              baseDir,
+              readNativeShellState(baseDir),
+              record,
+              [{ type: "turn-item.updated", payload: { ...item } }],
+            );
+            publishNativeShellThread(toolSequence, record);
+          },
+        });
+        if (claudeResult.sessionId !== undefined) {
+          Reflect.set(thread, "activeProviderThreadId", claudeResult.sessionId);
+        }
+        return { text: claudeResult.text, error: claudeResult.error };
+      })()
+    : !useAgent
       ? providerInstance === "devReplay"
         ? {
             text: `Replay (dev) received: ${history[history.length - 1]?.content ?? ""}`,
