@@ -2700,6 +2700,42 @@ const handleRpcMessage = (
     sendSuccess(socket, requestId, { matches });
     return;
   }
+  if (method === "orchestration.getWorktreeThreadIds") {
+    const state = readNativeShellState(options.baseDir);
+    const worktreePath = String(payload.worktreePath ?? "");
+    const threadIds: Array<string> = [];
+    for (const record of state.threads) {
+      if (Reflect.get(record.thread, "deletedAt") != null) continue;
+      const workspace = Reflect.get(record.thread, "workspaceStrategy");
+      const path =
+        workspace !== null && typeof workspace === "object"
+          ? Reflect.get(workspace as object, "worktreePath") ??
+            Reflect.get(record.thread, "worktreePath")
+          : Reflect.get(record.thread, "worktreePath");
+      if (typeof path === "string" && path === worktreePath) {
+        threadIds.push(String(Reflect.get(record.thread, "id") ?? ""));
+      }
+    }
+    sendSuccess(socket, requestId, { threadIds });
+    return;
+  }
+  if (method === "orchestration.getThreadLinkMetadata") {
+    const state = readNativeShellState(options.baseDir);
+    const ids = Array.isArray(payload.threadIds) ? payload.threadIds : [];
+    const metadata: Record<string, unknown> = {};
+    for (const rawId of ids) {
+      if (typeof rawId !== "string") continue;
+      const record = findNativeThread(state, rawId);
+      if (record !== undefined && Reflect.get(record.thread, "deletedAt") == null) {
+        metadata[rawId] = {
+          title: Reflect.get(record.thread, "title") ?? "",
+          projectId: Reflect.get(record.thread, "projectId") ?? "",
+        };
+      }
+    }
+    sendSuccess(socket, requestId, metadata);
+    return;
+  }
   if (method === "orchestration.getTurnItem") {
     const state = readNativeShellState(options.baseDir);
     const record = findNativeThread(state, String(payload.threadId ?? ""));
