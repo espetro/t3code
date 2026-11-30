@@ -5,7 +5,7 @@ import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 
-import { issueNativeSession } from "./sessionFile.ts";
+import { issueAuthSession } from "./authStore.ts";
 
 interface FallbackRunning {
   readonly port: number;
@@ -92,7 +92,7 @@ export async function ensureFallback(options: {
   }
   if (starting !== undefined) return starting;
   starting = (async () => {
-    const accessToken = options.desktopBootstrapToken ?? issueNativeSession(options.baseDir);
+    const accessToken = options.desktopBootstrapToken ?? issueAuthSession(options.baseDir, { ttlMs: 24 * 60 * 60 * 1000 }).token;
     const port = await reservePort();
     const bin = fallbackBin();
     if (!NodeFS.existsSync(bin)) {

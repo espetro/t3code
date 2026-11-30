@@ -24,7 +24,7 @@ import {
   threadStreamEventItem,
 } from "../orchestration-v2/WireProjection.ts";
 import { layerNativeServe } from "./orchestrationLayer.ts";
-import { hasNativeSession, issueNativeSession } from "./sessionFile.ts";
+import { issueAuthSession, verifyAuthSessionToken } from "./authStore.ts";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const decodeCommand = Schema.decodeUnknownEffect(OrchestrationV2Command);
@@ -288,7 +288,7 @@ export const listenNative = (options: {
     if (request.method === "POST" && url.pathname === "/api/auth/websocket-ticket") {
       const header = request.headers.authorization;
       const token = bearerToken(typeof header === "string" ? header : undefined);
-      if (!hasNativeSession(options.baseDir, token)) {
+      if (!verifyAuthSessionToken(options.baseDir, token) !== undefined) {
         sendHttp(response, 401, "unauthorized", "text/plain; charset=utf-8");
         return;
       }
@@ -308,7 +308,7 @@ export const listenNative = (options: {
       const key = typeof keyHeader === "string" ? keyHeader : "";
       if (
         url.pathname !== "/ws" ||
-        !hasNativeSession(options.baseDir, ticket) ||
+        verifyAuthSessionToken(options.baseDir, ticket) === undefined ||
         key.length === 0
       ) {
         socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
@@ -333,7 +333,7 @@ export const startNativeServe = Effect.fn("native.startServe")(function* (option
   readonly port: number;
 }) {
   const context = yield* Layer.build(layerNativeServe(options.baseDir));
-  const pairingToken = issueNativeSession(options.baseDir);
+  const pairingToken = issueAuthSession(options.baseDir, { ttlMs: 24 * 60 * 60 * 1000 }).token;
   const server = listenNative({
     baseDir: options.baseDir,
     host: options.host,
