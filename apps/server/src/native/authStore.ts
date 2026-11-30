@@ -8,16 +8,55 @@ import { Database } from "@cutils/sqlite/elf";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 
 import { SCHEMA_SNAPSHOT_SQL } from "./schemaSnapshot.ts";
 
 const sqlitePath = (baseDir: string) => NodePath.join(baseDir, "userdata", "statev2.sqlite");
 
+type ElfDb = ReturnType<typeof Database.open>;
+
+// The @cutils/sqlite FFI bindings only exist inside scriptc-compiled
+// binaries; under Node (development, vitest) the same queries run on
+// node:sqlite instead. Both expose prepareRaw/getOrNull/all/run over
+// positional parameters.
+const openDb = (filename: string): ElfDb => {
+  try {
+    return Database.open(filename);
+  } catch (error) {
+    if (!(error instanceof ReferenceError)) throw error;
+  }
+  const db = new NodeSqlite.DatabaseSync(filename);
+  const adapter = {
+    prepareRaw(sql: string) {
+      return {
+        getOrNull(params: ReadonlyArray<unknown>) {
+          const row = db.prepare(sql).get(...(params as Array<never>));
+          return row === undefined ? null : row;
+        },
+        all(params: ReadonlyArray<unknown>) {
+          return db.prepare(sql).all(...(params as Array<never>));
+        },
+        run(params: ReadonlyArray<unknown>) {
+          return db.prepare(sql).run(...(params as Array<never>));
+        },
+      };
+    },
+    exec(sql: string) {
+      db.exec(sql);
+    },
+    close() {
+      db.close();
+    },
+  };
+  return adapter as unknown as ElfDb;
+};
+
 export const ensureAuthSchema = (baseDir: string) => {
   const filename = sqlitePath(baseDir);
   NodeFS.mkdirSync(NodePath.dirname(filename), { recursive: true });
   if (NodeFS.existsSync(filename) && NodeFS.statSync(filename).size > 0) return;
-  const db = Database.open(filename);
+  const db = openDb(filename);
   try {
     const migrated = db
       .prepareRaw(
@@ -128,7 +167,8 @@ export const issueAuthSession = (
   });
   const encodedPayload = b64urlEncode(claims);
   const token = `${encodedPayload}.${signPayload(signingKey(baseDir), encodedPayload)}`;
-  const db = Database.open(sqlitePath(baseDir));
+  ensureAuthSchema(baseDir);
+  const db = openDb(sqlitePath(baseDir));
   try {
     db.prepareRaw(
       `INSERT INTO auth_sessions (
@@ -193,7 +233,8 @@ export const verifyAuthSessionToken = (
   const now = Date.now();
   if (exp <= now) return undefined;
   if (!NodeFS.existsSync(sqlitePath(baseDir))) return undefined;
-  const db = Database.open(sqlitePath(baseDir));
+  ensureAuthSchema(baseDir);
+  const db = openDb(sqlitePath(baseDir));
   try {
     const row = db
       .prepareRaw(
@@ -240,7 +281,8 @@ export interface AuthSessionRow {
 export const listAuthSessions = (baseDir: string): Array<AuthSessionRow> => {
   ensureAuthSchema(baseDir);
   const now = iso(Date.now());
-  const db = Database.open(sqlitePath(baseDir));
+  ensureAuthSchema(baseDir);
+  const db = openDb(sqlitePath(baseDir));
   try {
     const rows = db
       .prepareRaw(
@@ -278,7 +320,8 @@ export const listAuthSessions = (baseDir: string): Array<AuthSessionRow> => {
 
 export const revokeAuthSession = (baseDir: string, sessionId: string): boolean => {
   ensureAuthSchema(baseDir);
-  const db = Database.open(sqlitePath(baseDir));
+  ensureAuthSchema(baseDir);
+  const db = openDb(sqlitePath(baseDir));
   try {
     db.prepareRaw(
       "UPDATE auth_sessions SET revoked_at = ? WHERE session_id = ? AND revoked_at IS NULL",
@@ -318,7 +361,8 @@ export const createPairingLink = (
   const ttl = input.ttlMs ?? 5 * 60 * 1000;
   const scopes = input.scopes ?? AUTH_STANDARD_CLIENT_SCOPES;
   const subject = input.subject ?? "one-time-token";
-  const db = Database.open(sqlitePath(baseDir));
+  ensureAuthSchema(baseDir);
+  const db = openDb(sqlitePath(baseDir));
   try {
     db.prepareRaw(
       `INSERT INTO auth_pairing_links (
@@ -352,7 +396,8 @@ export const consumePairingLink = (
   credential: string,
 ): ConsumedPairingGrant | undefined => {
   if (!NodeFS.existsSync(sqlitePath(baseDir))) return undefined;
-  const db = Database.open(sqlitePath(baseDir));
+  ensureAuthSchema(baseDir);
+  const db = openDb(sqlitePath(baseDir));
   try {
     const row = db
       .prepareRaw(
@@ -389,7 +434,8 @@ export const consumePairingLink = (
 export const listPairingLinks = (baseDir: string): Array<NativePairingLink> => {
   ensureAuthSchema(baseDir);
   const now = iso(Date.now());
-  const db = Database.open(sqlitePath(baseDir));
+  ensureAuthSchema(baseDir);
+  const db = openDb(sqlitePath(baseDir));
   try {
     const rows = db
       .prepareRaw(
@@ -428,7 +474,8 @@ export const listPairingLinks = (baseDir: string): Array<NativePairingLink> => {
 
 export const revokePairingLink = (baseDir: string, id: string): boolean => {
   ensureAuthSchema(baseDir);
-  const db = Database.open(sqlitePath(baseDir));
+  ensureAuthSchema(baseDir);
+  const db = openDb(sqlitePath(baseDir));
   try {
     db.prepareRaw(
       "UPDATE auth_pairing_links SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
