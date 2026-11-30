@@ -19,6 +19,7 @@ import {
   issueAuthSession,
   verifyAuthSessionToken,
 } from "./authStore.ts";
+import { runNativeAgentTurn } from "./nativeAgent.ts";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const SUBSCRIBE_THREAD = "orchestration.subscribeThread";
@@ -1354,9 +1355,17 @@ const wsTextHeader = (length: number): Buffer => {
   return header;
 };
 
+const socketWritable = (socket: NodeNet.Socket): boolean =>
+  !socket.destroyed && socket.writable;
+
 const sendWsText = (socket: NodeNet.Socket, text: string) => {
+  if (!socketWritable(socket)) return;
   const payload = Buffer.from(text);
-  socket.write(Buffer.concat([wsTextHeader(payload.length), payload]));
+  try {
+    socket.write(Buffer.concat([wsTextHeader(payload.length), payload]));
+  } catch {
+    // Client gone; turn completion must not depend on delivery.
+  }
 };
 
 const sendWsTextParts = (socket: NodeNet.Socket, parts: ReadonlyArray<string>) => {
@@ -1365,10 +1374,15 @@ const sendWsTextParts = (socket: NodeNet.Socket, parts: ReadonlyArray<string>) =
   for (let index = 0; index < buffers.length; index += 1) {
     length += buffers[index]?.length ?? 0;
   }
-  socket.write(wsTextHeader(length));
-  for (let index = 0; index < buffers.length; index += 1) {
-    const buffer = buffers[index];
-    if (buffer !== undefined) socket.write(buffer);
+  if (!socketWritable(socket)) return;
+  try {
+    socket.write(wsTextHeader(length));
+    for (let index = 0; index < buffers.length; index += 1) {
+      const buffer = buffers[index];
+      if (buffer !== undefined) socket.write(buffer);
+    }
+  } catch {
+    // Client gone; turn completion must not depend on delivery.
   }
 };
 
@@ -1668,7 +1682,55 @@ const completeNativeAssistantTurn = async (
     ]);
     publishNativeShellThread(partialSequence, record);
   };
-  const result = await fetchNativeAssistantText(history, emitPartial);
+  const aiConfig = nativeAiConfig();
+  const threadProjectId = String(Reflect.get(thread, "projectId") ?? "");
+  const projectRows = (Reflect.get(state, "projects") ?? []) as ReadonlyArray<Record<string, unknown>>;
+  const projectRow = projectRows.find((row) => Reflect.get(row, "id") === threadProjectId);
+  const workspace =
+    projectRow !== undefined && typeof Reflect.get(projectRow, "workspaceRoot") === "string"
+      ? String(Reflect.get(projectRow, "workspaceRoot"))
+      : NodePath.join(baseDir, "scratch");
+  NodeFS.mkdirSync(workspace, { recursive: true });
+  const result =
+    aiConfig === undefined
+      ? await fetchNativeAssistantText(history, emitPartial)
+      : await (async () => {
+          const toolItems: Array<Record<string, unknown>> = [];
+          const agentResult = await runNativeAgentTurn({
+            apiKey: aiConfig.apiKey,
+            baseUrl: aiConfig.baseUrl,
+            model: aiConfig.model,
+            workspace,
+            history,
+            onText: emitPartial,
+            onToolEvent: (event) => {
+              if (event.kind !== "command" && event.kind !== "file-change") return;
+              const itemNow = nowIso();
+              const item: Record<string, unknown> = {
+                ...nativeTurnItemBase(
+                  NodeCrypto.randomUUID(),
+                  threadId,
+                  runId,
+                  record.turnItems.length + toolItems.length,
+                  itemNow,
+                ),
+                ...(event.kind === "command"
+                  ? { type: "command_execution", input: event.detail, title: event.title }
+                  : { type: "file_change", fileName: event.detail, title: event.title }),
+              };
+              toolItems.push(item);
+              record.turnItems.push(item);
+              const toolSequence = appendNativeThreadEvents(
+                baseDir,
+                readNativeShellState(baseDir),
+                record,
+                [{ type: "turn-item.updated", payload: { ...item } }],
+              );
+              publishNativeShellThread(toolSequence, record);
+            },
+          });
+          return { text: agentResult.text, error: agentResult.error };
+        })();
   const now = nowIso();
   Reflect.set(assistantMessage, "text", result.text);
   Reflect.set(assistantMessage, "streaming", false);
@@ -2452,6 +2514,9 @@ const attachWebSocket = (
   head: Buffer,
 ) => {
   let buffer = head.length === 0 ? Buffer.alloc(0) : Buffer.from(head);
+  // A disconnecting client must never crash the process or the turn chain:
+  // tcp errors surface as async 'error' events, not write() exceptions.
+  socket.on("error", () => undefined);
   socket.on("data", (chunk: Buffer) => {
     buffer = Buffer.concat([buffer, chunk]);
     while (buffer.length >= 2) {

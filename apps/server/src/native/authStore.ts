@@ -4,7 +4,7 @@
 // server-signing-key secret, rows live in the auth_sessions and
 // auth_pairing_links tables the compatibility server reads, so credentials
 // issued natively verify there and vice versa.
-import { Database } from "@cutils/sqlite/elf";
+import { Database, type BindValue } from "@cutils/sqlite/elf";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -14,43 +14,60 @@ import { SCHEMA_SNAPSHOT_SQL } from "./schemaSnapshot.ts";
 
 const sqlitePath = (baseDir: string) => NodePath.join(baseDir, "userdata", "statev2.sqlite");
 
-type ElfDb = ReturnType<typeof Database.open>;
+interface NativeDb {
+  readonly run: (sql: string, params: ReadonlyArray<BindValue>) => void;
+  readonly all: (sql: string, params: ReadonlyArray<BindValue>) => Array<Record<string, unknown>>;
+  readonly getOrNull: (sql: string, params: ReadonlyArray<BindValue>) => Record<string, unknown> | null;
+  readonly exec: (sql: string) => void;
+  readonly close: () => void;
+}
 
 // The @cutils/sqlite FFI bindings only exist inside scriptc-compiled
 // binaries; under Node (development, vitest) the same queries run on
-// node:sqlite instead. Both expose prepareRaw/getOrNull/all/run over
-// positional parameters.
-const openDb = (filename: string): ElfDb => {
+// node:sqlite instead. Both are wrapped behind the same minimal interface.
+const openDb = (filename: string): NativeDb => {
+  let elf: ReturnType<typeof Database.open> | undefined;
   try {
-    return Database.open(filename);
+    elf = Database.open(filename);
   } catch (error) {
     if (!(error instanceof ReferenceError)) throw error;
   }
-  const db = new NodeSqlite.DatabaseSync(filename);
-  const adapter = {
-    prepareRaw(sql: string) {
-      return {
-        getOrNull(params: ReadonlyArray<unknown>) {
-          const row = db.prepare(sql).get(...(params as Array<never>));
-          return row === undefined ? null : row;
-        },
-        all(params: ReadonlyArray<unknown>) {
-          return db.prepare(sql).all(...(params as Array<never>));
-        },
-        run(params: ReadonlyArray<unknown>) {
-          return db.prepare(sql).run(...(params as Array<never>));
-        },
-      };
+  if (elf !== undefined) {
+    const db = elf;
+    return {
+      run: (sql, params) => {
+        db.prepareRaw(sql).run(params as BindValue[]);
+      },
+      all: (sql, params) => db.prepareRaw(sql).all(params as BindValue[]) as Array<Record<string, unknown>>,
+      getOrNull: (sql, params) =>
+        db.prepareRaw(sql).getOrNull(params as BindValue[]) as Record<string, unknown> | null,
+      exec: (sql) => {
+        db.exec(sql);
+      },
+      close: () => {
+        db.close();
+      },
+    };
+  }
+  const node = new NodeSqlite.DatabaseSync(filename);
+  return {
+    run: (sql, params) => {
+      node.prepare(sql).run(...(params as unknown as Array<never>));
     },
-    exec(sql: string) {
-      db.exec(sql);
+    all: (sql, params) =>
+      node.prepare(sql).all(...(params as unknown as Array<never>)) as Array<Record<string, unknown>>,
+    getOrNull: (sql, params) => {
+      const row = node.prepare(sql).get(...(params as unknown as Array<never>));
+      return row === undefined ? null : (row as Record<string, unknown>);
     },
-    close() {
-      db.close();
+    exec: (sql) => {
+      node.exec(sql);
+    },
+    close: () => {
+      node.close();
     },
   };
-  return adapter as unknown as ElfDb;
-};
+}
 
 export const ensureAuthSchema = (baseDir: string) => {
   const filename = sqlitePath(baseDir);
@@ -58,11 +75,10 @@ export const ensureAuthSchema = (baseDir: string) => {
   if (NodeFS.existsSync(filename) && NodeFS.statSync(filename).size > 0) return;
   const db = openDb(filename);
   try {
-    const migrated = db
-      .prepareRaw(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'",
-      )
-      .getOrNull([]);
+    const migrated = db.getOrNull(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'",
+      [],
+    );
     if (migrated === null) db.exec(SCHEMA_SNAPSHOT_SQL);
   } finally {
     db.close();
@@ -170,13 +186,13 @@ export const issueAuthSession = (
   ensureAuthSchema(baseDir);
   const db = openDb(sqlitePath(baseDir));
   try {
-    db.prepareRaw(
+    db.run(
       `INSERT INTO auth_sessions (
         session_id, subject, scopes, method,
         client_label, client_ip_address, client_user_agent, client_device_type,
         client_os, client_browser, issued_at, expires_at, revoked_at, proof_key_thumbprint
       ) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, NULL, NULL, ?, ?, NULL, NULL)`,
-    ).run([
+      [
       sessionId,
       subject,
       JSON.stringify(scopes),
@@ -236,11 +252,10 @@ export const verifyAuthSessionToken = (
   ensureAuthSchema(baseDir);
   const db = openDb(sqlitePath(baseDir));
   try {
-    const row = db
-      .prepareRaw(
-        "SELECT subject, scopes, method, expires_at, revoked_at FROM auth_sessions WHERE session_id = ?",
-      )
-      .getOrNull([sid]);
+    const row = db.getOrNull(
+      "SELECT subject, scopes, method, expires_at, revoked_at FROM auth_sessions WHERE session_id = ?",
+      [sid],
+    );
     if (typeof row !== "object" || row === null) return undefined;
     if (Reflect.get(row, "revoked_at") !== null) return undefined;
     const expiresAt = Date.parse(String(Reflect.get(row, "expires_at")));
@@ -284,12 +299,11 @@ export const listAuthSessions = (baseDir: string): Array<AuthSessionRow> => {
   ensureAuthSchema(baseDir);
   const db = openDb(sqlitePath(baseDir));
   try {
-    const rows = db
-      .prepareRaw(
-        `SELECT session_id, subject, scopes, method, client_label, client_device_type, issued_at, expires_at
+    const rows = db.all(
+      `SELECT session_id, subject, scopes, method, client_label, client_device_type, issued_at, expires_at
          FROM auth_sessions WHERE revoked_at IS NULL AND expires_at > ? ORDER BY issued_at`,
-      )
-      .all([now]);
+      [now],
+    );
     const sessions: Array<AuthSessionRow> = [];
     for (const row of rows) {
       if (typeof row !== "object" || row === null) continue;
@@ -323,12 +337,11 @@ export const revokeAuthSession = (baseDir: string, sessionId: string): boolean =
   ensureAuthSchema(baseDir);
   const db = openDb(sqlitePath(baseDir));
   try {
-    db.prepareRaw(
+    db.run(
       "UPDATE auth_sessions SET revoked_at = ? WHERE session_id = ? AND revoked_at IS NULL",
-    ).run([iso(Date.now()), sessionId]);
-    const row = db
-      .prepareRaw("SELECT revoked_at FROM auth_sessions WHERE session_id = ?")
-      .getOrNull([sessionId]);
+      [iso(Date.now()), sessionId],
+    );
+    const row = db.getOrNull("SELECT revoked_at FROM auth_sessions WHERE session_id = ?", [sessionId]);
     return typeof row === "object" && row !== null && Reflect.get(row, "revoked_at") !== null;
   } finally {
     db.close();
@@ -364,11 +377,12 @@ export const createPairingLink = (
   ensureAuthSchema(baseDir);
   const db = openDb(sqlitePath(baseDir));
   try {
-    db.prepareRaw(
+    db.run(
       `INSERT INTO auth_pairing_links (
         id, credential, method, scopes, subject, label, created_at, expires_at, consumed_at, revoked_at
       ) VALUES (?, ?, 'one-time-token', ?, ?, ?, ?, ?, NULL, NULL)`,
-    ).run([id, credential, JSON.stringify(scopes), subject, input.label ?? null, iso(now), iso(now + ttl)]);
+      [id, credential, JSON.stringify(scopes), subject, input.label ?? null, iso(now), iso(now + ttl)],
+    );
   } finally {
     db.close();
   }
@@ -399,19 +413,19 @@ export const consumePairingLink = (
   ensureAuthSchema(baseDir);
   const db = openDb(sqlitePath(baseDir));
   try {
-    const row = db
-      .prepareRaw(
-        `SELECT id, subject, scopes, label, expires_at FROM auth_pairing_links
+    const row = db.getOrNull(
+      `SELECT id, subject, scopes, label, expires_at FROM auth_pairing_links
          WHERE credential = ? AND consumed_at IS NULL AND revoked_at IS NULL`,
-      )
-      .getOrNull([credential]);
+      [credential],
+    );
     if (typeof row !== "object" || row === null) return undefined;
     const expiresAt = Date.parse(String(Reflect.get(row, "expires_at")));
     if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return undefined;
     const id = String(Reflect.get(row, "id"));
-    db.prepareRaw(
+    db.run(
       "UPDATE auth_pairing_links SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL",
-    ).run([iso(Date.now()), id]);
+      [iso(Date.now()), id],
+    );
     let scopes: ReadonlyArray<string> = [];
     try {
       const parsed: unknown = JSON.parse(String(Reflect.get(row, "scopes")));
@@ -437,14 +451,13 @@ export const listPairingLinks = (baseDir: string): Array<NativePairingLink> => {
   ensureAuthSchema(baseDir);
   const db = openDb(sqlitePath(baseDir));
   try {
-    const rows = db
-      .prepareRaw(
-        `SELECT id, credential, scopes, subject, label, created_at, expires_at FROM auth_pairing_links
+    const rows = db.all(
+      `SELECT id, credential, scopes, subject, label, created_at, expires_at FROM auth_pairing_links
          WHERE consumed_at IS NULL AND revoked_at IS NULL AND expires_at > ?
          AND subject != 'administrative-bootstrap'
          ORDER BY created_at`,
-      )
-      .all([now]);
+      [now],
+    );
     const links: Array<NativePairingLink> = [];
     for (const row of rows) {
       if (typeof row !== "object" || row === null) continue;
@@ -477,12 +490,11 @@ export const revokePairingLink = (baseDir: string, id: string): boolean => {
   ensureAuthSchema(baseDir);
   const db = openDb(sqlitePath(baseDir));
   try {
-    db.prepareRaw(
+    db.run(
       "UPDATE auth_pairing_links SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
-    ).run([iso(Date.now()), id]);
-    const row = db
-      .prepareRaw("SELECT revoked_at FROM auth_pairing_links WHERE id = ?")
-      .getOrNull([id]);
+      [iso(Date.now()), id],
+    );
+    const row = db.getOrNull("SELECT revoked_at FROM auth_pairing_links WHERE id = ?", [id]);
     return typeof row === "object" && row !== null && Reflect.get(row, "revoked_at") !== null;
   } finally {
     db.close();
