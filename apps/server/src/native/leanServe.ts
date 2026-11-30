@@ -2698,6 +2698,19 @@ const handleRpcMessage = (
     sendSuccess(socket, requestId, { matches });
     return;
   }
+  if (method === "orchestration.getTurnItem") {
+    const state = readNativeShellState(options.baseDir);
+    const record = findNativeThread(state, String(payload.threadId ?? ""));
+    const itemId = String(payload.itemId ?? "");
+    const item =
+      record === undefined
+        ? null
+        : ((record.turnItems ?? []) as ReadonlyArray<Record<string, unknown>>).find(
+            (candidate) => Reflect.get(candidate, "id") === itemId,
+          ) ?? null;
+    sendSuccess(socket, requestId, { item });
+    return;
+  }
   if (method === "orchestration.launchThread") {
     handleLaunchThread(socket, options, requestId, payload);
     return;
