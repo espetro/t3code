@@ -2700,6 +2700,38 @@ const handleRpcMessage = (
     sendSuccess(socket, requestId, { matches });
     return;
   }
+  if (method === "orchestration.subscribeCommandOutput") {
+    // Native command items capture output at completion, so the stream is a
+    // single replace frame: there is no incremental tail to append. running is
+    // true while the owning run is still active so expanded rows render the
+    // in-progress state instead of a premature final frame.
+    const state = readNativeShellState(options.baseDir);
+    const record = findNativeThread(state, String(payload.threadId ?? ""));
+    const itemId = String(payload.itemId ?? "");
+    const item =
+      record === undefined
+        ? undefined
+        : ((record.turnItems ?? []) as ReadonlyArray<Record<string, unknown>>).find(
+            (candidate) => Reflect.get(candidate, "id") === itemId,
+          );
+    if (record !== undefined && item !== undefined) {
+      const runId = String(Reflect.get(item, "runId") ?? "");
+      const run = ((record.runs ?? []) as ReadonlyArray<Record<string, unknown>>).find(
+        (candidate) => Reflect.get(candidate, "id") === runId,
+      );
+      const running = run !== undefined && Reflect.get(run, "status") === "running";
+      const output = Reflect.get(item, "output");
+      sendChunk(socket, requestId, [
+        {
+          kind: "replace",
+          text: typeof output === "string" ? output : "",
+          truncated: false,
+          running,
+        },
+      ]);
+    }
+    return;
+  }
   if (method === "orchestration.getThreadFamily") {
     const state = readNativeShellState(options.baseDir);
     const record = findNativeThread(state, String(payload.threadId ?? ""));
