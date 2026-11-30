@@ -2700,6 +2700,20 @@ const handleRpcMessage = (
     sendSuccess(socket, requestId, { matches });
     return;
   }
+  if (method === "orchestration.getThreadFamily") {
+    const state = readNativeShellState(options.baseDir);
+    const record = findNativeThread(state, String(payload.threadId ?? ""));
+    // Native threads have no fork/subagent lineage yet, so the family is the
+    // thread itself. An unknown thread has an empty family, per the contract.
+    sendSuccess(socket, requestId, {
+      snapshotSequence: state.sequence,
+      threads:
+        record !== undefined && Reflect.get(record.thread, "deletedAt") == null
+          ? [nativeThreadShell(record)]
+          : [],
+    });
+    return;
+  }
   if (method === "orchestration.getWorktreeThreadIds") {
     const state = readNativeShellState(options.baseDir);
     const worktreePath = String(payload.worktreePath ?? "");
