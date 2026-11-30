@@ -2629,6 +2629,53 @@ const handleRpcMessage = (
     else sendSuccess(socket, requestId, nativeThreadProjection(record));
     return;
   }
+  if (method === "orchestration.getThreadTitles") {
+    const state = readNativeShellState(options.baseDir);
+    const ids = Array.isArray(payload.threadIds) ? payload.threadIds : [];
+    const titles: Record<string, unknown> = {};
+    for (const rawId of ids) {
+      if (typeof rawId !== "string") continue;
+      const record = findNativeThread(state, rawId);
+      if (record !== undefined) titles[rawId] = Reflect.get(record.thread, "title") ?? "";
+    }
+    sendSuccess(socket, requestId, titles);
+    return;
+  }
+  if (method === "orchestration.searchThreads") {
+    const state = readNativeShellState(options.baseDir);
+    const query = String(payload.query ?? "").toLowerCase();
+    const limit = typeof payload.limit === "number" ? payload.limit : 20;
+    const matches: Array<Record<string, unknown>> = [];
+    if (query.length >= 2) {
+      for (const record of state.threads) {
+        if (matches.length >= limit) break;
+        const threadMessages = (record.messages ?? []) as ReadonlyArray<Record<string, unknown>>;
+        for (let index = threadMessages.length - 1; index >= 0; index -= 1) {
+          if (matches.length >= limit) break;
+          const message = threadMessages[index];
+          if (message === undefined) continue;
+          const text = String(Reflect.get(message, "text") ?? "");
+          const at = text.toLowerCase().indexOf(query);
+          if (at < 0) continue;
+          const start = Math.max(0, at - 60);
+          const snippet = text.slice(start, Math.min(text.length, at + query.length + 120));
+          matches.push({
+            threadId: Reflect.get(record.thread, "id") ?? "",
+            projectId: Reflect.get(record.thread, "projectId") ?? "",
+            source: Reflect.get(message, "role") === "assistant" ? "assistant" : "user",
+            snippet: snippet.slice(0, 240),
+            messageCreatedAt: Reflect.get(message, "createdAt") ?? null,
+            hits: 1,
+            ...(Reflect.get(message, "id") === undefined
+              ? {}
+              : { messageId: Reflect.get(message, "id") }),
+          });
+        }
+      }
+    }
+    sendSuccess(socket, requestId, { matches });
+    return;
+  }
   if (method === "orchestration.launchThread") {
     handleLaunchThread(socket, options, requestId, payload);
     return;
