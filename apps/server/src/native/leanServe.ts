@@ -1705,6 +1705,10 @@ const fetchNativeAssistantText = async (
 // keeps event order correct when a follow-up is dispatched before the prior turn finishes.
 const nativeTurnChains: Record<string, Promise<void> | undefined> = {};
 
+// Live provider child processes per thread, so thread.stop kills real work
+// instead of only flipping status.
+const nativeTurnProcesses: Record<string, { kill: (signal?: string) => void } | undefined> = {};
+
 const completeNativeAssistantTurn = async (
   baseDir: string,
   threadId: string,
@@ -1788,6 +1792,9 @@ const completeNativeAssistantTurn = async (
             ? { sessionId: priorSession }
             : {}),
           runtimeMode: String(Reflect.get(thread, "runtimeMode") ?? "full-access"),
+          onSpawn: (processHandle) => {
+            nativeTurnProcesses[threadId] = processHandle;
+          },
           onText: emitPartial,
           onToolEvent: (event) => {
             const itemNow = nowIso();
@@ -1910,7 +1917,10 @@ const queueNativeAssistantTurn = (
   const prior = nativeTurnChains[threadId] ?? Promise.resolve();
   nativeTurnChains[threadId] = prior
     .then(() => completeNativeAssistantTurn(baseDir, threadId, runId, assistantMessageId, history))
-    .catch(() => undefined);
+    .catch(() => undefined)
+    .finally(() => {
+      nativeTurnProcesses[threadId] = undefined;
+    });
 };
 
 const syntheticTurnEvents = (threadId: string, messageId: string) => {
@@ -2113,8 +2123,20 @@ const handleDispatch = (
         Reflect.set(record.thread, "deletedAt", now);
         eventType = "thread.deleted";
       } else {
-        // Replay turns finish synchronously, so a stop only has to release any active run
-        // marker. There is no thread-level stopped domain event; run stops are run events.
+        // Kill the live provider process first: interrupting a turn means the
+        // child stops now, not when it feels like it. The turn chain settles the
+        // run state when the process exits.
+        const liveProcess = nativeTurnProcesses[String(Reflect.get(record.thread, "id") ?? payload.threadId ?? "")];
+        if (liveProcess !== undefined) {
+          liveProcess.kill("SIGTERM");
+          setTimeout(() => {
+            try {
+              liveProcess.kill("SIGKILL");
+            } catch {
+              // Already gone.
+            }
+          }, 3_000);
+        }
         Reflect.set(record.thread, "activeRunId", null);
         if (Reflect.get(record.thread, "status") !== "completed") {
           Reflect.set(record.thread, "status", "idle");

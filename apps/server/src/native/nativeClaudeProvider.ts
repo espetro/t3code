@@ -55,6 +55,7 @@ export const spawnClaudeTurn = (options: {
   readonly env?: Record<string, string | undefined>;
   readonly onText: (text: string) => void;
   readonly onToolEvent: (event: ClaudeToolEvent) => void;
+  readonly onSpawn?: (processHandle: { kill: (signal?: string) => void }) => void;
 }): Promise<ClaudeTurnResult> =>
   new Promise((resolve) => {
     const args = [
@@ -76,6 +77,13 @@ export const spawnClaudeTurn = (options: {
       stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, ...options.env },
     });
+    if (options.onSpawn !== undefined) {
+      options.onSpawn({
+        kill: (signal?: string) => {
+          child.kill((signal ?? "SIGTERM") as never);
+        },
+      });
+    }
     let sessionId = options.sessionId;
     let text = "";
     let resultText = "";
