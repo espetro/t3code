@@ -87,8 +87,10 @@ export const ensureAuthSchema = (baseDir: string) => {
 
 const iso = (ms: number): string => new Date(ms).toISOString();
 
-const b64urlEncode = (input: string | Uint8Array): string =>
-  Buffer.from(input).toString("base64url");
+const b64urlEncode = (input: string | Uint8Array): string => {
+  if (typeof input === "string") return Buffer.from(input).toString("base64url");
+  return Buffer.from(input).toString("base64url");
+};
 
 const signingKeyPath = (baseDir: string) =>
   NodePath.join(baseDir, "userdata", "secrets", "server-signing-key.bin");

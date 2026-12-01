@@ -37,6 +37,7 @@ it("keeps the native entry graph small and lazy", () => {
   expect(entry).toContain("./native/leanServe.ts");
   expect(entry).not.toContain("./cli/server.ts");
   expect(entry).not.toContain("@t3tools/contracts");
+  expect(entry).not.toContain("@t3tools/shared");
 
   const leanServe = read("../src/native/leanServe.ts");
   expect(leanServe).toContain("./fallback.ts");

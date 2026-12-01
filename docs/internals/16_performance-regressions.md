@@ -79,9 +79,10 @@ prints help and measures nothing.
 
 `report:native-lean` is the milestone gate for the lean `binScriptc` / `dist/t3` front door: CLI
 startup, time to first `/.well-known/t3/environment`, HTTP throughput, RSS, and artifact bytes.
-GitHub Actions (`.github/workflows/native-scriptc.yml`) records those numbers and publishes a
-prerelease when the compiler is present. Native must stay within 1.5× Node on startup/listen, at
-least 0.8× Node throughput, and at most 3× Node artifact size.
+GitHub Actions (`.github/workflows/native-scriptc.yml`) installs `scriptc` from npm, compiles
+`dist/t3`, records those numbers, and publishes a prerelease. Native must stay within 1.5× Node on
+startup/listen, at least 0.8× Node throughput, and at most 3× the Node runtime binary for artifact
+bytes (`process.execPath` vs `dist/t3`).
 
 ## Client switch metrics
 

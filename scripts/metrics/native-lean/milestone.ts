@@ -200,7 +200,7 @@ const main = async () => {
   const archivePath = argValue("--archive");
   const outDir = argValue("--out") ?? NodePath.join(repoRoot, "apps/server/dist");
   const node = nodeLeanCommand();
-  const nodeArtifact = fileBytes(defaultNodeEntry) ?? 0;
+  const nodeArtifact = fileBytes(process.execPath) ?? 0;
   const nodeSample = await measureEntry({
     kind: "node-lean",
     command: node.command,

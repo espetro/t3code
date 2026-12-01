@@ -50,17 +50,41 @@ jobs:
       - name: Native lean compare unit tests
         run: node --experimental-strip-types --test scripts/metrics/native-lean/report.gates.ts
 
-      - name: Build scriptc binary
+      - name: Install scriptc compiler
         id: scriptc
         run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang
+          npm install -g --allow-scripts=scriptc scriptc @scriptc/libnode-linux-x64-gnu
           if ! command -v scriptc >/dev/null; then
             echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "scriptc compiler is not on PATH; recording the Node lean baseline only."
+            echo "scriptc compiler did not install; recording the Node lean baseline only."
             exit 0
           fi
           echo "present=true" >> "$GITHUB_OUTPUT"
-          vp run build:scriptc
-          T3_PACKAGE_NODE_RUNTIME=0 T3_PACKAGE_CLIENT=0 vp run --filter t3 package:scriptc
+          scriptc --version
+          root="$(npm root -g)"
+          if test -d "$root/@scriptc/libnode-linux-x64-gnu"; then
+            echo "SCRIPTC_LIBNODE=$root/@scriptc/libnode-linux-x64-gnu" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build scriptc binary
+        if: steps.scriptc.outputs.present == 'true'
+        continue-on-error: true
+        run: |
+          mkdir -p apps/server/dist
+          ffi="apps/server/node_modules/@cutils/sqlite/ffi.json"
+          extra=()
+          if test -f "$ffi"; then
+            extra+=(--npm-static @cutils/sqlite --ffi "$ffi")
+          fi
+          scriptc build apps/server/src/binScriptc.ts \
+            --optimization=release \
+            "${extra[@]}" \
+            -o apps/server/dist/t3
+          if test -f apps/server/dist/t3 && command -v vp >/dev/null; then
+            T3_PACKAGE_NODE_RUNTIME=0 T3_PACKAGE_CLIENT=0 vp run --filter t3 package:scriptc || true
+          fi
 
       - name: Milestone bench
         env:

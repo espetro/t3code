@@ -4,7 +4,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { QrCode } from "@t3tools/shared/qrCode";
+import { QrCode } from "../../../packages/shared/src/qrCode.ts";
 
 import {
   createPairingLink,

@@ -58,7 +58,7 @@ export const gitExec = (
   cwd: string,
   args: ReadonlyArray<string>,
 ): { readonly stdout: string; readonly stderr: string; readonly code: number } => {
-  const result = NodeChildProcess.spawnSync("git", args, {
+  const result = NodeChildProcess.spawnSync("git", [...args], {
     cwd,
     encoding: "utf8",
     timeout: GIT_TIMEOUT_MS,

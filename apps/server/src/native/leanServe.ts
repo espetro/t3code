@@ -945,7 +945,7 @@ const appendNativeThreadEvents = (
     appendEvents(
       baseDir,
       String(Reflect.get(record.thread, "id")),
-      written[0]?.event.id ?? NodeCrypto.randomUUID(),
+      String(written[0]?.event.id ?? NodeCrypto.randomUUID()),
       written.map((row) => ({
         id: String(Reflect.get(row.event, "id")),
         type: String(Reflect.get(row.event, "type")),
