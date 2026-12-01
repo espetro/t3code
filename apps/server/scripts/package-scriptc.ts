@@ -72,7 +72,7 @@ const main = () => {
 
   const launcher = `#!/bin/sh\nset -eu\nDIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n${
     includeNodeRuntime ? 'export T3_NATIVE_FALLBACK_NODE="$DIR/node"\n' : ""
-  }export T3CODE_HOME="\${T3CODE_HOME:-\$HOME/.t3-native}"\nexec "$DIR/t3-native" "$@"\n`;
+  }export T3CODE_HOME="\${T3CODE_HOME:-\$HOME/.t3}"\nexec "$DIR/t3-native" "$@"\n`;
   NodeFS.writeFileSync(
     NodePath.join(packageDir, "README.md"),
     [
@@ -81,13 +81,15 @@ const main = () => {
       "Front door is the native `t3` binary. The web UI is downloaded on first serve",
       "(or use a `client/` folder beside this binary).",
       "",
-      "`./t3 serve` uses `~/.t3-native` so it does not open the official `~/.t3` database.",
-      "Islands still fall back to official `t3` 0.1.13 from `~/.t3/runtime/versions/0.1.13`",
+      "`./t3 serve` uses `~/.t3`, the same home as official `t3`, so existing config,",
+      "sessions, and threads load without a migrate. Stop the official `t3` service first",
+      "so two servers do not share the database.",
+      "",
+      "Unused islands fall back to official `t3` 0.1.13 from `~/.t3/runtime/versions/0.1.13`",
       "when that install exists (`npm i -g t3@0.1.13`).",
       "",
       "On macOS, clear Gatekeeper quarantine after download:",
       "`xattr -cr .` then `codesign --sign - --force ./t3-native` if needed.",
-      "Stop any other `t3` service first.",
       "",
       "```sh",
       "chmod +x t3 t3-native",

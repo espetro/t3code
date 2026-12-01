@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build a native macOS arm64 `t3` and install it under ~/.local/opt/t3-native.
-# Default data dir is ~/.t3-native so this does not open the official ~/.t3 database.
+# Default data dir is ~/.t3, the same home as official t3.
 set -eu
 
 if test "$(uname -s)" != "Darwin" || test "$(uname -m)" != "arm64"; then
@@ -83,14 +83,13 @@ cat <<EOF
 
 Installed native t3 at $DEST/t3
 
-This uses ~/.t3-native by default. It does not open ~/.t3.
+This uses ~/.t3, the same home as official t3. Stop the official service first.
 
 1. npm i -g t3@0.1.13   # optional: islands fall back to that CLI
-2. Stop any other t3 service first.
+2. t3 service stop      # or launchctl unload the t3 LaunchAgent
 3. Serve the webapp:
    $DEST/t3 serve
 
 Open the printed pairingUrl. The web client downloads on first serve
 from the scriptc-native GitHub release.
-To use an existing home: T3CODE_HOME="\$HOME/.t3" $DEST/t3 serve
 EOF

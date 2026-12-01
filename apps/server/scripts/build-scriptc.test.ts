@@ -39,7 +39,7 @@ it("keeps the native entry graph small and lazy", () => {
   expect(entry).not.toContain("./cli/server.ts");
   expect(entry).not.toContain("@t3tools/contracts");
   expect(entry).not.toContain("@t3tools/shared");
-  expect(entry).toContain(".t3-native");
+  expect(entry).toContain('".t3"');
 
   const leanServe = read("../src/native/leanServe.ts");
   expect(leanServe).toContain("./fallback.ts");
@@ -162,14 +162,15 @@ it("packages native runtime flavors explicitly", () => {
   expect(script).toContain('process.env.T3_PACKAGE_NODE_RUNTIME === "1"');
   expect(script).toContain("includeFallbackBundle");
   expect(script).toContain('if (includeFallbackBundle || includeNodeRuntime) required.push("bin.mjs")');
-  expect(script).toContain("$HOME/.t3-native");
+  expect(script).toContain("$HOME/.t3");
+  expect(script).not.toContain("$HOME/.t3-native");
 });
 
-it("ships a macOS installer that isolates ~/.t3-native", () => {
+it("ships a macOS installer that uses the official ~/.t3 home", () => {
   const installer = read("./install-macos-native.sh");
   expect(installer).toContain("Darwin");
   expect(installer).toContain("arm64");
   expect(installer).toContain("@scriptc/libnode-darwin-arm64");
-  expect(installer).toContain(".t3-native");
-  expect(installer).not.toContain("T3CODE_HOME=\"$HOME/.t3\"");
+  expect(installer).toContain("same home as official t3");
+  expect(installer).not.toContain("~/.t3-native by default");
 });

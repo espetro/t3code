@@ -229,8 +229,9 @@ jobs:
             ~/.local/opt/t3-native/t3 serve
             ```
 
-            That install uses `~/.t3-native` and does not open `~/.t3`. Pair at the printed
-            `pairingUrl`. The web client downloads from the `scriptc-native` release on first serve.
+            That install uses `~/.t3` (same home as official t3). Stop the official service first.
+            Pair at the printed `pairingUrl`. The web client downloads from the `scriptc-native`
+            release on first serve.
 
             Optional: `npm i -g t3@0.1.13` so unused islands can fall back to the official CLI
             under `~/.t3/runtime/versions/0.1.13`.

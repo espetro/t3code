@@ -107,7 +107,7 @@ const serveFlags = (args: ReadonlyArray<string>): ServeFlags => {
     baseDir:
       valueAfter(args, "--base-dir") ??
       (process.env.T3CODE_HOME === undefined || process.env.T3CODE_HOME.length === 0
-        ? NodePath.join(NodeOs.homedir(), ".t3-native")
+        ? NodePath.join(NodeOs.homedir(), ".t3")
         : process.env.T3CODE_HOME),
     host: bind.host,
     port: bind.port,
