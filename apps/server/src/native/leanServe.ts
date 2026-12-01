@@ -12,6 +12,11 @@ import * as NodePath from "node:path";
 import { DEFAULT_SERVER_CONFIG_JSON } from "./defaultServerConfig.ts";
 import { ensureFallback, fallbackActive, proxyHttp, proxyWebSocketUpgrade } from "./fallback.ts";
 import {
+  formatPrometheus,
+  persistRuntimeStatus,
+  setRuntimeListen,
+} from "./nativeRuntimeStatus.ts";
+import {
   allowFallbackHttp,
   allowFallbackWebSocket,
   hasNodeOrchestrationProjection,
@@ -3648,8 +3653,34 @@ export const listenLean = (options: {
         url.pathname === "/api/observability/v1/metrics" ||
         url.pathname === "/api/observability/v1/logs")
     ) {
+      if (fallbackActive()) {
+        proxyWhenReady(request, response, runtimeOptions);
+        return;
+      }
       response.writeHead(204);
       response.end();
+      return;
+    }
+    if (
+      request.method === "GET" &&
+      (url.pathname === "/api/diagnostics/runtime" || url.pathname === "/metrics")
+    ) {
+      const credential = nativeRequestCredential(request, runtimeOptions);
+      if (!hasNativeAccess(runtimeOptions, credential)) {
+        sendHttp(response, 401, "unauthorized", "text/plain; charset=utf-8");
+        return;
+      }
+      const status = persistRuntimeStatus();
+      if (url.pathname === "/metrics") {
+        sendHttp(
+          response,
+          200,
+          formatPrometheus(status),
+          "text/plain; version=0.0.4; charset=utf-8",
+        );
+        return;
+      }
+      sendHttp(response, 200, JSON.stringify(status), "application/json");
       return;
     }
     if (request.method === "GET" && url.pathname === "/api/orchestration/shell") {
@@ -3998,6 +4029,15 @@ export const runLeanServe = async (options: {
       // The desktop readiness HTTP probe remains available if the control channel is gone.
     }
   }
+  setRuntimeListen({
+    baseDir: options.baseDir,
+    host: options.host,
+    port: options.port,
+  });
+  const runtimeTicker = setInterval(() => {
+    persistRuntimeStatus();
+  }, 15_000);
+  runtimeTicker.unref();
   process.stdout.write(
     `pairingUrl: http://${options.host === "0.0.0.0" || options.host === "::" ? "127.0.0.1" : options.host}:${String(options.port)}/pair#token=${token}\n`,
   );
