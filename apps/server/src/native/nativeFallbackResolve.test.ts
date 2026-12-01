@@ -31,3 +31,21 @@ it("prefers a beside bin.mjs, then the official 0.1.13 runtime, over PATH node g
     }),
   ).toEqual({ command: NodePath.join(runtime, "t3"), args: [] });
 });
+
+it("uses official ~/.t3 runtime when the native home has no fallback bundle", () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOs.tmpdir(), "native-fallback-"));
+  const nativeHome = NodePath.join(root, "native-home");
+  const officialHome = NodePath.join(root, "official-home");
+  NodeFS.mkdirSync(nativeHome);
+  const runtime = NodePath.join(officialHome, "runtime", "versions", "0.1.13");
+  NodeFS.mkdirSync(runtime, { recursive: true });
+  const official = NodePath.join(runtime, "t3");
+  NodeFS.writeFileSync(official, "");
+  expect(
+    resolveFallbackInvocation({
+      execPath: NodePath.join(root, "t3-native"),
+      baseDir: nativeHome,
+      env: { HOME: root, T3_OFFICIAL_HOME: officialHome },
+    }),
+  ).toEqual({ command: official, args: [] });
+});

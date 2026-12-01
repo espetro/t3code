@@ -39,6 +39,7 @@ it("keeps the native entry graph small and lazy", () => {
   expect(entry).not.toContain("./cli/server.ts");
   expect(entry).not.toContain("@t3tools/contracts");
   expect(entry).not.toContain("@t3tools/shared");
+  expect(entry).toContain(".t3-native");
 
   const leanServe = read("../src/native/leanServe.ts");
   expect(leanServe).toContain("./fallback.ts");
@@ -75,7 +76,6 @@ it("serves native browser bootstrap auth and trusts fallback only behind the fro
   expect(leanServe).toContain("/api/auth/browser-session");
   expect(leanServe).toContain("/oauth/token");
   expect(leanServe).toContain("nativeSessionCookieName");
-  expect(leanServe).toContain("issueNativeAccessToken");
   expect(leanServe).toContain("browser-session-cookie");
   expect(leanServe).toContain("/api/auth/websocket-ticket/rpc");
   expect(leanServe).toContain("/api/auth/websocket-ticket/media");
@@ -138,10 +138,10 @@ it("serves native browser bootstrap auth and trusts fallback only behind the fro
   expect(defaultConfig).not.toContain("/home/ubuntu");
   expect(defaultConfig).not.toContain("devin-box");
 
-  const sessionFile = read("../src/native/sessionFile.ts");
-  expect(sessionFile).toContain("expiresAt");
-  expect(sessionFile).toContain("issueNativeAccessToken");
-  expect(sessionFile).toContain("findNativeSession");
+  const authStore = read("../src/native/authStore.ts");
+  expect(authStore).toContain("expiresAt");
+  expect(authStore).toContain("issueAuthSession");
+  expect(authStore).toContain("verifyAuthSessionToken");
 
   const fallback = read("../src/native/fallback.ts");
   expect(fallback).toContain(
@@ -162,4 +162,14 @@ it("packages native runtime flavors explicitly", () => {
   expect(script).toContain('process.env.T3_PACKAGE_NODE_RUNTIME === "1"');
   expect(script).toContain("includeFallbackBundle");
   expect(script).toContain('if (includeFallbackBundle || includeNodeRuntime) required.push("bin.mjs")');
+  expect(script).toContain("$HOME/.t3-native");
+});
+
+it("ships a macOS installer that isolates ~/.t3-native", () => {
+  const installer = read("./install-macos-native.sh");
+  expect(installer).toContain("Darwin");
+  expect(installer).toContain("arm64");
+  expect(installer).toContain("@scriptc/libnode-darwin-arm64");
+  expect(installer).toContain(".t3-native");
+  expect(installer).not.toContain("T3CODE_HOME=\"$HOME/.t3\"");
 });

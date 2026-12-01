@@ -72,7 +72,7 @@ const main = () => {
 
   const launcher = `#!/bin/sh\nset -eu\nDIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n${
     includeNodeRuntime ? 'export T3_NATIVE_FALLBACK_NODE="$DIR/node"\n' : ""
-  }exec "$DIR/t3-native" "$@"\n`;
+  }export T3CODE_HOME="\${T3CODE_HOME:-\$HOME/.t3-native}"\nexec "$DIR/t3-native" "$@"\n`;
   NodeFS.writeFileSync(
     NodePath.join(packageDir, "README.md"),
     [
@@ -81,15 +81,17 @@ const main = () => {
       "Front door is the native `t3` binary. The web UI is downloaded on first serve",
       "(or use a `client/` folder beside this binary).",
       "",
-      "Existing databases fall back to official `t3` 0.1.13 if `bin.mjs` is absent:",
-      "install it once (`npm i -g t3@0.1.13`) so `~/.t3/runtime/versions/0.1.13/t3` exists.",
+      "`./t3 serve` uses `~/.t3-native` so it does not open the official `~/.t3` database.",
+      "Islands still fall back to official `t3` 0.1.13 from `~/.t3/runtime/versions/0.1.13`",
+      "when that install exists (`npm i -g t3@0.1.13`).",
       "",
-      "Backup `~/.t3/userdata/statev2.sqlite` before pointing this at your real home.",
+      "On macOS, clear Gatekeeper quarantine after download:",
+      "`xattr -cr .` then `codesign --sign - --force ./t3-native` if needed.",
       "Stop any other `t3` service first.",
       "",
       "```sh",
       "chmod +x t3 t3-native",
-      "T3CODE_HOME=\"$HOME/.t3\" ./t3 serve",
+      "./t3 serve",
       "```",
       "",
     ].join("\n"),

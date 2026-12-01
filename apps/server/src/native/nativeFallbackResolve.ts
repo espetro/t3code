@@ -1,4 +1,5 @@
 import * as NodeFS from "node:fs";
+import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 
 export interface FallbackInvocation {
@@ -45,9 +46,19 @@ export const resolveFallbackInvocation = (input: {
   }
   const beside = existingFile(NodePath.join(NodePath.dirname(input.execPath), "bin.mjs"));
   if (beside !== undefined) return commandFor(beside);
-  const pinned = runtimeBinary(input.baseDir, "0.1.13");
-  if (pinned !== undefined) return commandFor(pinned);
-  const newest = newestRuntimeBinary(input.baseDir);
-  if (newest !== undefined) return commandFor(newest);
+  const homes: Array<string> = [input.baseDir];
+  const official = env.T3_OFFICIAL_HOME;
+  if (official !== undefined && official.length > 0) homes.push(official);
+  const userHome = env.HOME !== undefined && env.HOME.length > 0 ? env.HOME : NodeOs.homedir();
+  const defaultOfficial = NodePath.join(userHome, ".t3");
+  if (!homes.includes(defaultOfficial)) homes.push(defaultOfficial);
+  for (const home of homes) {
+    const pinned = runtimeBinary(home, "0.1.13");
+    if (pinned !== undefined) return commandFor(pinned);
+  }
+  for (const home of homes) {
+    const newest = newestRuntimeBinary(home);
+    if (newest !== undefined) return commandFor(newest);
+  }
   return undefined;
 };

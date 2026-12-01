@@ -2,6 +2,7 @@
 // Native scriptc entry. Keep this graph small: the compatibility server is lazy.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 
 import { QrCode } from "../../../packages/shared/src/qrCode.ts";
@@ -106,7 +107,7 @@ const serveFlags = (args: ReadonlyArray<string>): ServeFlags => {
     baseDir:
       valueAfter(args, "--base-dir") ??
       (process.env.T3CODE_HOME === undefined || process.env.T3CODE_HOME.length === 0
-        ? process.cwd()
+        ? NodePath.join(NodeOs.homedir(), ".t3-native")
         : process.env.T3CODE_HOME),
     host: bind.host,
     port: bind.port,
