@@ -6,6 +6,7 @@ One benchmark per surface, a CI gate on wire size, and a startup profiler:
 | :--------------------- | :-------------------------------- | :--------------------------------------------------------------------------- |
 | Server process         | `vp run report:server`            | [`scripts/metrics/server`](../../scripts/metrics/server)                     |
 | Node vs scriptc server | `vp run report:native-server`     | [`scripts/metrics/native-server`](../../scripts/metrics/native-server)       |
+| Lean native milestones | `vp run report:native-lean`       | [`scripts/metrics/native-lean`](../../scripts/metrics/native-lean)           |
 | Web client             | `vp run report:client`            | [`scripts/metrics/web`](../../scripts/metrics/web)                           |
 | Mobile client          | `vp run mobile:metrics`           | [`scripts/metrics/mobile`](../../scripts/metrics/mobile)                     |
 | Thread payload budgets | CI (`thread-transfer-report.yml`) | [`apps/server/integration`](../../apps/server/integration) `TransferBudget*` |
@@ -75,6 +76,12 @@ must stay ahead. That gate is in
 [`scripts/metrics/native-server/report.ts`](../../scripts/metrics/native-server/report.ts). It is not
 a default PR check — run `ab` on one machine when comparing binaries. Bare `vp run report:native-server`
 prints help and measures nothing.
+
+`report:native-lean` is the milestone gate for the lean `binScriptc` / `dist/t3` front door: CLI
+startup, time to first `/.well-known/t3/environment`, HTTP throughput, RSS, and artifact bytes.
+GitHub Actions (`.github/workflows/native-scriptc.yml`) records those numbers and publishes a
+prerelease when the compiler is present. Native must stay within 1.5× Node on startup/listen, at
+least 0.8× Node throughput, and at most 3× Node artifact size.
 
 ## Client switch metrics
 

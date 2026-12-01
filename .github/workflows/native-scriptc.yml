@@ -1,0 +1,140 @@
+name: Native scriptc
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Create a GitHub prerelease with binaries and benchmark notes
+        type: boolean
+        default: true
+  push:
+    branches:
+      - "cursor/native-*"
+      - "cursor/scriptc-*"
+    tags:
+      - "native-*"
+  pull_request:
+    paths:
+      - "apps/server/src/native/**"
+      - "apps/server/src/binScriptc.ts"
+      - "apps/server/scripts/*scriptc*"
+      - "scripts/metrics/native-lean/**"
+      - ".github/workflows/native-scriptc.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-scriptc-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  milestone:
+    name: Build, bench, release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          task-cache-read-token: ${{ secrets.T3_TASK_CACHE_READ_TOKEN }}
+
+      - name: Native lean compare unit tests
+        run: vp run --filter @t3tools/scripts test -- metrics/native-lean/report.test.ts
+
+      - name: Build scriptc binary
+        id: scriptc
+        run: |
+          if ! command -v scriptc >/dev/null; then
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "scriptc compiler is not on PATH; recording the Node lean baseline only."
+            exit 0
+          fi
+          echo "present=true" >> "$GITHUB_OUTPUT"
+          vp run build:scriptc
+          T3_PACKAGE_NODE_RUNTIME=0 T3_PACKAGE_CLIENT=0 vp run --filter t3 package:scriptc
+
+      - name: Milestone bench
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          mkdir -p apps/server/dist
+          extra=()
+          if test -f apps/server/dist/t3; then
+            extra+=(--native-bin apps/server/dist/t3)
+          fi
+          archive="$(ls apps/server/dist/t3-native-*-system-node-core.tar.gz 2>/dev/null | head -n 1 || true)"
+          if test -n "$archive"; then
+            extra+=(--archive "$archive")
+          fi
+          node scripts/metrics/native-lean/milestone.ts --out apps/server/dist "${extra[@]}"
+
+      - name: Upload milestone artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-scriptc-${{ github.run_id }}
+          path: |
+            apps/server/dist/t3
+            apps/server/dist/t3-native-*
+            apps/server/dist/native-lean-*.json
+            apps/server/dist/native-lean-compare.md
+          if-no-files-found: warn
+
+      - name: Publish GitHub prerelease
+        if: >-
+          github.event_name != 'pull_request' && (
+            github.event_name == 'workflow_dispatch' && inputs.publish ||
+            github.event_name == 'push'
+          )
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if test "$GITHUB_REF_TYPE" = "tag"; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag="native-ci-${GITHUB_RUN_ID}"
+          fi
+          notes="$RUNNER_TEMP/native-lean-notes.md"
+          {
+            echo "## Native scriptc milestone"
+            echo
+            echo "- commit: \`${GITHUB_SHA}\`"
+            echo "- scriptc compiler: ${{ steps.scriptc.outputs.present }}"
+            echo
+            if test -f apps/server/dist/native-lean-compare.md; then
+              cat apps/server/dist/native-lean-compare.md
+            else
+              echo "Node lean baseline only; scriptc binary was not built in this run."
+              echo
+              test -f apps/server/dist/native-lean-node.json && cat apps/server/dist/native-lean-node.json
+            fi
+          } > "$notes"
+          files=()
+          shopt -s nullglob
+          for file in apps/server/dist/t3 apps/server/dist/t3-native-* apps/server/dist/native-lean-*.json apps/server/dist/native-lean-compare.md; do
+            files+=("$file")
+          done
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${files[@]}" --clobber
+            gh release edit "$tag" --notes-file "$notes" --prerelease --latest=false
+          else
+            gh release create "$tag" \
+              --target "$GITHUB_SHA" \
+              --title "Native scriptc ${tag}" \
+              --notes-file "$notes" \
+              --prerelease \
+              --latest=false \
+              "${files[@]}"
+          fi
+
