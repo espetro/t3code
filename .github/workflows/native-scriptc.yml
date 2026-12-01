@@ -82,6 +82,7 @@ jobs:
         if: steps.scriptc.outputs.present == 'true'
         run: |
           mkdir -p apps/server/dist
+          (cd apps/server && vp pack) || true
           ffi="apps/server/node_modules/@cutils/sqlite/ffi.json"
           extra=()
           if test -f "$ffi"; then
@@ -91,13 +92,11 @@ jobs:
             --optimization release \
             "${extra[@]}" \
             -o apps/server/dist/t3
-          if test -f apps/server/dist/t3; then
-            (cd apps/server && vp pack) || true
-            fallback=0
-            test -f apps/server/dist/bin.mjs && fallback=1
-            T3_PACKAGE_NODE_RUNTIME=0 T3_PACKAGE_FALLBACK="$fallback" T3_PACKAGE_CLIENT=0 \
-              node --experimental-strip-types apps/server/scripts/package-scriptc.ts || true
-          fi
+          test -f apps/server/dist/t3
+          fallback=0
+          test -f apps/server/dist/bin.mjs && fallback=1
+          T3_PACKAGE_NODE_RUNTIME=0 T3_PACKAGE_FALLBACK="$fallback" T3_PACKAGE_CLIENT=0 \
+            node --experimental-strip-types apps/server/scripts/package-scriptc.ts || true
 
       - name: Milestone bench
         env:
