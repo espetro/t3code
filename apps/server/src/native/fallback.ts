@@ -1,11 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off -- Native fallback supervisor and loopback proxy helpers.
 import * as NodeChildProcess from "node:child_process";
-import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 
 import { issueAuthSession } from "./authStore.ts";
+import { resolveFallbackInvocation } from "./nativeFallbackResolve.ts";
 
 interface FallbackRunning {
   readonly port: number;
@@ -71,16 +71,12 @@ async function waitForFallback(port: number, child: NodeChildProcess.ChildProces
   throw new Error("Fallback server did not start within 60 seconds.");
 }
 
-const fallbackBin = (): string => {
-  if (process.env.T3_NATIVE_FALLBACK_BIN !== undefined) return process.env.T3_NATIVE_FALLBACK_BIN;
-  return NodePath.join(NodePath.dirname(process.execPath), "bin.mjs");
-};
-
-const fallbackNode = (): string => {
-  const configured = process.env.T3_NATIVE_FALLBACK_NODE;
-  if (configured !== undefined && configured.length > 0) return configured;
-  return "node";
-};
+const fallbackInvocation = (baseDir: string) =>
+  resolveFallbackInvocation({
+    execPath: process.execPath,
+    baseDir,
+    env: process.env,
+  });
 
 export const fallbackActive = (): boolean => running !== undefined || starting !== undefined;
 
@@ -98,14 +94,16 @@ export async function ensureFallback(options: {
   starting = (async () => {
     const accessToken = options.desktopBootstrapToken ?? issueAuthSession(options.baseDir, { ttlMs: 24 * 60 * 60 * 1000 }).token;
     const port = await reservePort();
-    const bin = fallbackBin();
-    if (!NodeFS.existsSync(bin)) {
-      throw new Error(`Fallback server bundle is missing at ${bin}.`);
+    const invocation = fallbackInvocation(options.baseDir);
+    if (invocation === undefined) {
+      throw new Error(
+        "Fallback server is missing. Place bin.mjs next to the native binary, set T3_NATIVE_FALLBACK_BIN, or install official t3 0.1.13 so ~/.t3/runtime/versions/0.1.13/t3 exists.",
+      );
     }
     const child = NodeChildProcess.spawn(
-      fallbackNode(),
+      invocation.command,
       [
-        bin,
+        ...invocation.args,
         "serve",
         "--base-dir",
         options.baseDir,
@@ -118,7 +116,7 @@ export async function ensureFallback(options: {
         ...(options.projectPath === undefined ? [] : [options.projectPath]),
       ],
       {
-        cwd: NodePath.dirname(bin),
+        cwd: NodePath.dirname(invocation.args[0] ?? invocation.command),
         env: {
           ...process.env,
           T3CODE_HOME: options.baseDir,

@@ -16,6 +16,7 @@ import {
 } from "./native/authStore.ts";
 import { gitExec } from "./native/nativeGit.ts";
 import { runLeanServe } from "./native/leanServe.ts";
+import { resolveFallbackInvocation } from "./native/nativeFallbackResolve.ts";
 import { resolveNativeServeBind } from "./native/nativeServeBind.ts";
 
 interface DesktopBootstrap {
@@ -125,15 +126,23 @@ const canRunNatively = (args: ReadonlyArray<string>): boolean => {
 
 const delegate = (args: ReadonlyArray<string>): Promise<number> =>
   new Promise((resolve, reject) => {
-    const bin = NodePath.join(NodePath.dirname(process.execPath), "bin.mjs");
-    const child = NodeChildProcess.spawn(
-      process.env.T3_NATIVE_FALLBACK_NODE ?? "node",
-      [bin, ...args],
-      {
-        stdio: "inherit",
-        env: process.env,
-      },
-    );
+    const invocation = resolveFallbackInvocation({
+      execPath: process.execPath,
+      baseDir: serveFlags(args).baseDir,
+      env: process.env,
+    });
+    if (invocation === undefined) {
+      reject(
+        new Error(
+          "Compatibility server is missing. Place bin.mjs next to this binary, set T3_NATIVE_FALLBACK_BIN, or install official t3 0.1.13.",
+        ),
+      );
+      return;
+    }
+    const child = NodeChildProcess.spawn(invocation.command, [...invocation.args, ...args], {
+      stdio: "inherit",
+      env: process.env,
+    });
     child.once("error", reject);
     child.once("exit", (code) => resolve(code ?? 1));
   });

@@ -29,13 +29,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  milestone:
-    name: Build, bench, release
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-latest]
-    runs-on: ${{ matrix.os }}
+  linux:
+    name: Linux x64
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: write
@@ -57,32 +53,22 @@ jobs:
       - name: Install scriptc compiler
         id: scriptc
         run: |
-          if test "${{ runner.os }}" = "macOS"; then
-            npm install -g --allow-scripts=scriptc scriptc @scriptc/libnode-darwin-arm64 || \
-              npm install -g --allow-scripts=scriptc scriptc
-          else
-            npm install -g --allow-scripts=scriptc scriptc @scriptc/libnode-linux-x64-gnu
-          fi
+          npm install -g --allow-scripts=scriptc scriptc @scriptc/libnode-linux-x64-gnu
           if ! command -v scriptc >/dev/null; then
             echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "scriptc compiler did not install; recording the Node lean baseline only."
             exit 0
           fi
           echo "present=true" >> "$GITHUB_OUTPUT"
           scriptc --version
           root="$(npm root -g)"
-          for pkg in libnode-linux-x64-gnu libnode-darwin-arm64 libnode-darwin-x64; do
-            if test -d "$root/@scriptc/$pkg"; then
-              echo "SCRIPTC_LIBNODE=$root/@scriptc/$pkg" >> "$GITHUB_ENV"
-              break
-            fi
-          done
+          if test -d "$root/@scriptc/libnode-linux-x64-gnu"; then
+            echo "SCRIPTC_LIBNODE=$root/@scriptc/libnode-linux-x64-gnu" >> "$GITHUB_ENV"
+          fi
 
       - name: Build scriptc binary
         if: steps.scriptc.outputs.present == 'true'
         run: |
           mkdir -p apps/server/dist
-          (cd apps/server && vp pack) || true
           ffi="apps/server/node_modules/@cutils/sqlite/ffi.json"
           extra=()
           if test -f "$ffi"; then
@@ -93,10 +79,8 @@ jobs:
             "${extra[@]}" \
             -o apps/server/dist/t3
           test -f apps/server/dist/t3
-          fallback=0
-          test -f apps/server/dist/bin.mjs && fallback=1
-          T3_PACKAGE_NODE_RUNTIME=0 T3_PACKAGE_FALLBACK="$fallback" T3_PACKAGE_CLIENT=0 \
-            node --experimental-strip-types apps/server/scripts/package-scriptc.ts || true
+          T3_PACKAGE_NODE_RUNTIME=0 T3_PACKAGE_FALLBACK=0 T3_PACKAGE_CLIENT=0 \
+            node --experimental-strip-types apps/server/scripts/package-scriptc.ts
 
       - name: Milestone bench
         env:
@@ -113,83 +97,71 @@ jobs:
           fi
           node --experimental-strip-types scripts/metrics/native-lean/milestone.ts --out apps/server/dist "${extra[@]}"
 
-      - name: Milestone summary
-        if: always() && !cancelled()
-        run: |
-          {
-            echo "## Native lean milestone"
-            echo
-            test -f apps/server/dist/native-lean-compare.md && cat apps/server/dist/native-lean-compare.md
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload milestone artifacts
+      - name: Upload Linux artifacts
         if: always() && !cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-scriptc-${{ runner.os }}-${{ github.run_id }}
+          name: native-scriptc-Linux-${{ github.run_id }}
           path: |
             apps/server/dist/t3
-            apps/server/dist/t3-native-*
+            apps/server/dist/t3-native-*.tar.gz
+            apps/server/dist/t3-native-*.tar.zst
             apps/server/dist/native-lean-*.json
             apps/server/dist/native-lean-compare.md
           if-no-files-found: warn
 
-      - name: Publish GitHub prerelease
-        if: always() && !cancelled() && runner.os == 'Linux' && github.event_name != 'pull_request' && (github.event_name == 'push' || inputs.publish)
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
+  macos:
+    name: macOS arm64
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-14
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install: "false"
+
+      - name: Install workspace packages needed to compile sqlite FFI
+        run: vp install --no-frozen-lockfile --filter t3 --filter @t3tools/shared --filter @t3tools/contracts
+
+      - name: Install scriptc compiler
         run: |
-          if test "$GITHUB_REF_TYPE" = "tag"; then
-            tag="$GITHUB_REF_NAME"
-          else
-            tag="native-ci-${GITHUB_RUN_ID}"
+          npm install -g --allow-scripts=scriptc scriptc @scriptc/libnode-darwin-arm64
+          scriptc --version
+          root="$(npm root -g)"
+          if test -d "$root/@scriptc/libnode-darwin-arm64"; then
+            echo "SCRIPTC_LIBNODE=$root/@scriptc/libnode-darwin-arm64" >> "$GITHUB_ENV"
           fi
-          notes="$RUNNER_TEMP/native-lean-notes.md"
-          {
-            echo "## Native scriptc milestone"
-            echo
-            echo "- commit: \`${GITHUB_SHA}\`"
-            echo "- scriptc compiler: ${{ steps.scriptc.outputs.present }}"
-            echo "- job: ${{ job.status }}"
-            echo
-            if test -f apps/server/dist/native-lean-compare.md; then
-              cat apps/server/dist/native-lean-compare.md
-            else
-              echo "Node lean baseline only; scriptc binary was not built in this run."
-              echo
-              test -f apps/server/dist/native-lean-node.json && cat apps/server/dist/native-lean-node.json
-            fi
-          } > "$notes"
-          files=()
-          shopt -s nullglob
-          for file in apps/server/dist/t3 apps/server/dist/t3-native-*.tar.gz apps/server/dist/t3-native-*.tar.zst apps/server/dist/native-lean-*.json apps/server/dist/native-lean-compare.md apps/server/dist/bin.mjs; do
-            test -f "$file" || continue
-            files+=("$file")
-          done
-          publish() {
-            if gh release view "$tag" >/dev/null 2>&1; then
-              test ${#files[@]} -eq 0 || gh release upload "$tag" "${files[@]}" --clobber
-              gh release edit "$tag" --notes-file "$notes" --prerelease --latest=false
-            elif test ${#files[@]} -eq 0; then
-              gh release create "$tag" \
-                --target "$GITHUB_SHA" \
-                --title "Native scriptc ${tag}" \
-                --notes-file "$notes" \
-                --prerelease \
-                --latest=false
-            else
-              gh release create "$tag" \
-                --target "$GITHUB_SHA" \
-                --title "Native scriptc ${tag}" \
-                --notes-file "$notes" \
-                --prerelease \
-                --latest=false \
-                "${files[@]}"
-            fi
-          }
-          if ! publish; then
-            echo "::warning::GITHUB_TOKEN cannot create releases (403). Enable Actions read/write for this repo, or upload the native-scriptc artifact from this run."
-            cat "$notes"
-            exit 1
+
+      - name: Build darwin-arm64 binary
+        run: |
+          mkdir -p apps/server/dist
+          ffi="apps/server/node_modules/@cutils/sqlite/ffi.json"
+          extra=()
+          if test -f "$ffi"; then
+            extra+=(--npm-static @cutils/sqlite --ffi "$ffi")
           fi
+          scriptc build apps/server/src/binScriptc.ts \
+            --optimization release \
+            "${extra[@]}" \
+            -o apps/server/dist/t3
+          test -f apps/server/dist/t3
+          file apps/server/dist/t3
+          T3_PACKAGE_NODE_RUNTIME=0 T3_PACKAGE_FALLBACK=0 T3_PACKAGE_CLIENT=0 \
+            node --experimental-strip-types apps/server/scripts/package-scriptc.ts
+          ls -lh apps/server/dist/t3 apps/server/dist/t3-native-*.tar.gz
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-scriptc-macOS-${{ github.run_id }}
+          path: |
+            apps/server/dist/t3
+            apps/server/dist/t3-native-*.tar.gz
+            apps/server/dist/t3-native-*.tar.zst
+          if-no-files-found: error

@@ -147,8 +147,7 @@ it("serves native browser bootstrap auth and trusts fallback only behind the fro
   expect(fallback).toContain(
     'upstream.setHeader("authorization", `Bearer ${fallback.accessToken}`);',
   );
-  expect(fallback).toContain('return "node"');
-  expect(fallback).toContain("T3_NATIVE_FALLBACK_NODE");
+  expect(fallback).toContain("resolveFallbackInvocation");
 });
 
 it("packages native runtime flavors explicitly", () => {

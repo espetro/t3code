@@ -1,0 +1,33 @@
+import * as NodeFS from "node:fs";
+import * as NodeOs from "node:os";
+import * as NodePath from "node:path";
+
+import { expect, it } from "vite-plus/test";
+
+import { resolveFallbackInvocation } from "./nativeFallbackResolve.ts";
+
+it("prefers a beside bin.mjs, then the official 0.1.13 runtime, over PATH node guesses", () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOs.tmpdir(), "native-fallback-"));
+  const native = NodePath.join(root, "t3-native");
+  NodeFS.writeFileSync(native, "");
+  expect(
+    resolveFallbackInvocation({ execPath: native, baseDir: root, env: {} }),
+  ).toBeUndefined();
+
+  NodeFS.writeFileSync(NodePath.join(root, "bin.mjs"), "");
+  expect(resolveFallbackInvocation({ execPath: native, baseDir: root, env: {} })).toEqual({
+    command: "node",
+    args: [NodePath.join(root, "bin.mjs")],
+  });
+
+  const runtime = NodePath.join(root, "runtime", "versions", "0.1.13");
+  NodeFS.mkdirSync(runtime, { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(runtime, "t3"), "");
+  expect(
+    resolveFallbackInvocation({
+      execPath: native,
+      baseDir: root,
+      env: { T3_NATIVE_FALLBACK_BIN: NodePath.join(runtime, "t3") },
+    }),
+  ).toEqual({ command: NodePath.join(runtime, "t3"), args: [] });
+});

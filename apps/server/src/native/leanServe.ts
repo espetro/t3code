@@ -3933,7 +3933,7 @@ export const runLeanServe = async (options: {
       pid: process.pid,
       host: options.host,
       port: options.port,
-      origin: `http://${options.host}:${String(options.port)}`,
+      origin: `http://${options.host === "0.0.0.0" || options.host === "::" ? "127.0.0.1" : options.host}:${String(options.port)}`,
       startedAt: new Date().toISOString(),
       serverVersion: "0.1.13",
       managedPolicy: null,
@@ -3952,6 +3952,6 @@ export const runLeanServe = async (options: {
     }
   }
   process.stdout.write(
-    `pairingUrl: http://${options.host}:${String(options.port)}/pair#token=${token}\n`,
+    `pairingUrl: http://${options.host === "0.0.0.0" || options.host === "::" ? "127.0.0.1" : options.host}:${String(options.port)}/pair#token=${token}\n`,
   );
 };
