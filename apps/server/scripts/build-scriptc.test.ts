@@ -82,6 +82,10 @@ it("serves native browser bootstrap auth and trusts fallback only behind the fro
   expect(leanServe).toContain("emptyShellSnapshot");
   expect(leanServe).toContain("hasShellState");
   expect(leanServe).toContain("subscribeServerConfig");
+  expect(leanServe).toContain("isNativeSeamMethod");
+  expect(leanServe).toContain("server.getConfig");
+  expect(leanServe).toContain("server.getSettings");
+  expect(leanServe).toContain("server.probe");
   expect(leanServe).toContain("subscribeServerLifecycle");
   expect(leanServe).toContain("subscribeDeviceState");
   expect(leanServe).toContain("subscribeProjectClones");

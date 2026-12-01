@@ -43,6 +43,7 @@ import { spawnClaudeTurn } from "./nativeClaudeProvider.ts";
 import { spawnCodexTurn } from "./nativeCodexProvider.ts";
 import { indexNativeMessage, searchNativeMessages } from "./nativeSearch.ts";
 import { scanNativeMessages } from "./nativeSearchScan.ts";
+import { isNativeSeamDispatch, isNativeSeamMethod } from "./nativeSeams.ts";
 import { nativeFamilyThreads, nativeForkedThread } from "./nativeThreadFamily.ts";
 import { readNativeWorkflowScript } from "./nativeWorkflowScript.ts";
 
@@ -1207,9 +1208,6 @@ const overlayNativeSettings = (config: Record<string, unknown>, baseDir: string)
   }
 };
 
-const canUseNativeServerConfig = (_baseDir: string, payload: Record<string, unknown>): boolean =>
-  payload.workspaceSnapshotsOnDemand === true;
-
 const nativeServerConfig = (options: NativeRuntimeOptions): Record<string, unknown> => {
   const now = new Date().toISOString();
   const config = replaceTemplateStrings(JSON.parse(DEFAULT_SERVER_CONFIG_JSON), options) as Record<
@@ -2226,7 +2224,11 @@ const handleDispatch = (
     payload.type !== "checkpoint.rollback" &&
     payload.type !== "thread.fork"
   ) {
-    closeForFallback(socket, options, ticket);
+    if (isNativeSeamDispatch(String(payload.type ?? ""))) {
+      closeForFallback(socket, options, ticket);
+      return;
+    }
+    sendFailure(socket, requestId, `Native server does not implement ${String(payload.type)}.`);
     return;
   }
   try {
@@ -2523,7 +2525,7 @@ const handleDispatch = (
     const threadId = String(payload.threadId ?? "");
     const record = findNativeThread(state, threadId);
     if (record === undefined) {
-      closeForFallback(socket, options, ticket);
+      sendFailure(socket, requestId, "Thread not found.");
       return;
     }
     const thread = record.thread;
@@ -2826,10 +2828,6 @@ const handleRpcMessage = (
     return;
   }
   if (method === "subscribeServerConfig") {
-    if (!canUseNativeServerConfig(options.baseDir, payload)) {
-      closeForFallback(socket, options, ticket);
-      return;
-    }
     sendChunk(socket, requestId, [
       { version: 1, type: "snapshot", config: nativeServerConfig(options) },
     ]);
@@ -3329,11 +3327,28 @@ const handleRpcMessage = (
     sendSuccess(socket, requestId, minted);
     return;
   }
+  if (method === "server.probe") {
+    sendSuccess(socket, requestId, {});
+    return;
+  }
+  if (method === "server.getConfig") {
+    sendSuccess(socket, requestId, nativeServerConfig(options));
+    return;
+  }
+  if (method === "server.getSettings") {
+    const config = nativeServerConfig(options);
+    sendSuccess(socket, requestId, Reflect.get(config, "settings") ?? {});
+    return;
+  }
   if (method === DISPATCH_COMMAND) {
     handleDispatch(socket, options, ticket, requestId, payload);
     return;
   }
-  closeForFallback(socket, options, ticket);
+  if (isNativeSeamMethod(method)) {
+    closeForFallback(socket, options, ticket);
+    return;
+  }
+  sendFailure(socket, requestId, `Native server does not implement ${method}.`);
 };
 
 const attachWebSocket = (
