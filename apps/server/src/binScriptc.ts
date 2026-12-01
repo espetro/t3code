@@ -16,6 +16,7 @@ import {
 } from "./native/authStore.ts";
 import { gitExec } from "./native/nativeGit.ts";
 import { runLeanServe } from "./native/leanServe.ts";
+import { resolveNativeServeBind } from "./native/nativeServeBind.ts";
 
 interface DesktopBootstrap {
   readonly mode: "desktop";
@@ -95,16 +96,22 @@ const positionalArgs = (args: ReadonlyArray<string>): ReadonlyArray<string> => {
   return positional;
 };
 
-const serveFlags = (args: ReadonlyArray<string>): ServeFlags => ({
-  baseDir:
-    valueAfter(args, "--base-dir") ??
-    (process.env.T3CODE_HOME === undefined || process.env.T3CODE_HOME.length === 0
-      ? process.cwd()
-      : process.env.T3CODE_HOME),
-  host: valueAfter(args, "--host") ?? "127.0.0.1",
-  port: Number(valueAfter(args, "--port") ?? "13773"),
-  ...(positionalArgs(args)[0] === undefined ? {} : { projectPath: positionalArgs(args)[0] }),
-});
+const serveFlags = (args: ReadonlyArray<string>): ServeFlags => {
+  const bind = resolveNativeServeBind({
+    hostFlag: valueAfter(args, "--host"),
+    portFlag: valueAfter(args, "--port"),
+  });
+  return {
+    baseDir:
+      valueAfter(args, "--base-dir") ??
+      (process.env.T3CODE_HOME === undefined || process.env.T3CODE_HOME.length === 0
+        ? process.cwd()
+        : process.env.T3CODE_HOME),
+    host: bind.host,
+    port: bind.port,
+    ...(positionalArgs(args)[0] === undefined ? {} : { projectPath: positionalArgs(args)[0] }),
+  };
+};
 
 const NATIVE_SERVE_FLAGS = new Set(["--base-dir", "--host", "--port"]);
 

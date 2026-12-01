@@ -180,9 +180,9 @@ export function proxyHttp(
     }
   }
   upstream.setHeader("host", `127.0.0.1:${String(fallback.port)}`);
-  // The native front door is the public authentication boundary. Translate any
-  // accepted native credential into the fallback supervisor's private credential;
-  // browser-session cookies and expiring native access tokens are not shared state.
+  // Callers must already have passed native auth. Translate that accepted
+  // credential into the fallback supervisor's private credential; never invoke
+  // this helper for an anonymous request.
   upstream.setHeader("authorization", `Bearer ${fallback.accessToken}`);
   upstream.once("error", () => {
     if (!response.headersSent) {

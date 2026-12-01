@@ -11,6 +11,11 @@ import * as NodePath from "node:path";
 
 import { DEFAULT_SERVER_CONFIG_JSON } from "./defaultServerConfig.ts";
 import { ensureFallback, fallbackActive, proxyHttp, proxyWebSocketUpgrade } from "./fallback.ts";
+import {
+  allowFallbackHttp,
+  allowFallbackWebSocket,
+  hasNodeOrchestrationProjection,
+} from "./nativeFrontDoor.ts";
 import { SCHEMA_SNAPSHOT_SQL } from "./schemaSnapshot.ts";
 import {
   approveConnectDevice,
@@ -348,7 +353,7 @@ const handleTokenExchange = async (
   // DPoP is proof-of-possession cryptography; keep it on the compatibility server
   // until the native implementation validates the proof instead of ignoring it.
   if (typeof request.headers.dpop === "string") {
-    proxyWhenReady(request, response, options);
+    sendAuthInvalid(response);
     return;
   }
   const body = await readRequestBody(request);
@@ -485,24 +490,30 @@ const initializeSchema = (baseDir: string) => {
 };
 
 const countRows = (baseDir: string, table: string): number => {
-  const db = Database.open(sqlitePath(baseDir));
+  if (!/^[A-Za-z0-9_]+$/.test(table)) return 0;
   try {
-    const row = db.prepareRaw(`SELECT COUNT(*) AS count FROM ${table}`).getOrNull([]);
-    return typeof row === "object" && row !== null ? Number(Reflect.get(row, "count")) : 0;
-  } finally {
-    db.close();
+    const db = Database.open(sqlitePath(baseDir));
+    try {
+      const row = db.prepareRaw(`SELECT COUNT(*) AS count FROM ${table}`).getOrNull([]);
+      return typeof row === "object" && row !== null ? Number(Reflect.get(row, "count")) : 0;
+    } finally {
+      db.close();
+    }
+  } catch {
+    return 0;
   }
 };
 
 const nativeShellStatePath = (baseDir: string) =>
   NodePath.join(baseDir, "userdata", "native-shell.json");
 
-// Fall back only for an existing Node projection that native did not create.
-// Native writes upstream-compatible event rows, so event-table occupancy is no
-// longer a fallback trigger.
+// Existing Node installs keep their projection rows. Native-shell.json must not
+// hide them: if either projection table is occupied, the shell goes to Node.
 const hasShellState = (baseDir: string): boolean =>
-  countRows(baseDir, "projection_projects") > 0 &&
-  !NodeFS.existsSync(nativeShellStatePath(baseDir));
+  hasNodeOrchestrationProjection(
+    countRows(baseDir, "projection_projects"),
+    countRows(baseDir, "projection_threads"),
+  );
 
 const nativeShellJournalPath = (baseDir: string) =>
   NodePath.join(baseDir, "userdata", "native-shell-journal.jsonl");
@@ -3836,6 +3847,11 @@ export const listenLean = (options: {
       );
       return;
     }
+    const credential = nativeRequestCredential(request, runtimeOptions);
+    if (!allowFallbackHttp(hasNativeAccess(runtimeOptions, credential))) {
+      sendHttp(response, 401, "unauthorized", "text/plain; charset=utf-8");
+      return;
+    }
     proxyWhenReady(request, response, runtimeOptions);
   });
 
@@ -3844,15 +3860,16 @@ export const listenLean = (options: {
     (request: NodeHttp.IncomingMessage, socket: NodeNet.Socket, head: Buffer) => {
       const url = new URL(request.url ?? "/ws", "http://127.0.0.1");
       const ticket = url.searchParams.get("wsTicket") ?? "";
-      const cookie = cookieToken(
-        typeof request.headers.cookie === "string" ? request.headers.cookie : undefined,
-        nativeSessionCookieName(runtimeOptions),
-      );
+      const credential = nativeRequestCredential(request, runtimeOptions);
       const nativeAuthorized =
-        hasNativeTicket(ticket) || (ticket.length === 0 && hasNativeAccess(runtimeOptions, cookie));
+        hasNativeTicket(ticket) || hasNativeAccess(runtimeOptions, credential);
       const key = request.headers["sec-websocket-key"];
-      const useFallback =
-        fallbackTickets.has(ticket) || (fallbackActive() && !hasNativeTicket(ticket));
+      const useFallback = allowFallbackWebSocket({
+        authorized: nativeAuthorized,
+        isFallbackTicket: fallbackTickets.has(ticket),
+        fallbackActive: fallbackActive(),
+        hasNativeTicket: hasNativeTicket(ticket),
+      });
       if (useFallback) {
         void ensureFallback(runtimeOptions).then(
           (fallback) => proxyWebSocketUpgrade({ request, socket, head, fallback }),

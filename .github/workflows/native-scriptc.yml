@@ -31,7 +31,11 @@ concurrency:
 jobs:
   milestone:
     name: Build, bench, release
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-14]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     permissions:
       contents: write
@@ -53,7 +57,12 @@ jobs:
       - name: Install scriptc compiler
         id: scriptc
         run: |
-          npm install -g --allow-scripts=scriptc scriptc @scriptc/libnode-linux-x64-gnu
+          if test "${{ runner.os }}" = "macOS"; then
+            npm install -g --allow-scripts=scriptc scriptc @scriptc/libnode-darwin-arm64 || \
+              npm install -g --allow-scripts=scriptc scriptc
+          else
+            npm install -g --allow-scripts=scriptc scriptc @scriptc/libnode-linux-x64-gnu
+          fi
           if ! command -v scriptc >/dev/null; then
             echo "present=false" >> "$GITHUB_OUTPUT"
             echo "scriptc compiler did not install; recording the Node lean baseline only."
@@ -62,9 +71,12 @@ jobs:
           echo "present=true" >> "$GITHUB_OUTPUT"
           scriptc --version
           root="$(npm root -g)"
-          if test -d "$root/@scriptc/libnode-linux-x64-gnu"; then
-            echo "SCRIPTC_LIBNODE=$root/@scriptc/libnode-linux-x64-gnu" >> "$GITHUB_ENV"
-          fi
+          for pkg in libnode-linux-x64-gnu libnode-darwin-arm64 libnode-darwin-x64; do
+            if test -d "$root/@scriptc/$pkg"; then
+              echo "SCRIPTC_LIBNODE=$root/@scriptc/$pkg" >> "$GITHUB_ENV"
+              break
+            fi
+          done
 
       - name: Build scriptc binary
         if: steps.scriptc.outputs.present == 'true'
@@ -81,7 +93,10 @@ jobs:
             "${extra[@]}" \
             -o apps/server/dist/t3
           if test -f apps/server/dist/t3; then
-            T3_PACKAGE_NODE_RUNTIME=0 T3_PACKAGE_FALLBACK=0 T3_PACKAGE_CLIENT=0 \
+            (cd apps/server && vp pack) || true
+            fallback=0
+            test -f apps/server/dist/bin.mjs && fallback=1
+            T3_PACKAGE_NODE_RUNTIME=0 T3_PACKAGE_FALLBACK="$fallback" T3_PACKAGE_CLIENT=0 \
               node --experimental-strip-types apps/server/scripts/package-scriptc.ts || true
           fi
 
@@ -94,7 +109,7 @@ jobs:
           if test -f apps/server/dist/t3; then
             extra+=(--native-bin apps/server/dist/t3)
           fi
-          archive="$(ls apps/server/dist/t3-native-*-system-node-core.tar.gz 2>/dev/null | head -n 1 || true)"
+          archive="$(ls apps/server/dist/t3-native-*-system-node*.tar.gz 2>/dev/null | head -n 1 || true)"
           if test -n "$archive"; then
             extra+=(--archive "$archive")
           fi
@@ -113,7 +128,7 @@ jobs:
         if: always() && !cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-scriptc-${{ github.run_id }}
+          name: native-scriptc-${{ runner.os }}-${{ github.run_id }}
           path: |
             apps/server/dist/t3
             apps/server/dist/t3-native-*
@@ -122,7 +137,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Publish GitHub prerelease
-        if: always() && !cancelled() && github.event_name != 'pull_request' && (github.event_name == 'push' || inputs.publish)
+        if: always() && !cancelled() && runner.os == 'Linux' && github.event_name != 'pull_request' && (github.event_name == 'push' || inputs.publish)
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -150,8 +165,8 @@ jobs:
           } > "$notes"
           files=()
           shopt -s nullglob
-          for file in apps/server/dist/t3 apps/server/dist/t3-native-* apps/server/dist/native-lean-*.json apps/server/dist/native-lean-compare.md; do
-            test -e "$file" || continue
+          for file in apps/server/dist/t3 apps/server/dist/t3-native-*.tar.gz apps/server/dist/t3-native-*.tar.zst apps/server/dist/native-lean-*.json apps/server/dist/native-lean-compare.md apps/server/dist/bin.mjs; do
+            test -f "$file" || continue
             files+=("$file")
           done
           publish() {

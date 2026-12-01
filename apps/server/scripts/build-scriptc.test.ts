@@ -35,6 +35,7 @@ it("copies Node sidecar workers next to the native binary", () => {
 it("keeps the native entry graph small and lazy", () => {
   const entry = read("../src/binScriptc.ts");
   expect(entry).toContain("./native/leanServe.ts");
+  expect(entry).toContain("resolveNativeServeBind");
   expect(entry).not.toContain("./cli/server.ts");
   expect(entry).not.toContain("@t3tools/contracts");
   expect(entry).not.toContain("@t3tools/shared");
@@ -79,6 +80,9 @@ it("serves native browser bootstrap auth and trusts fallback only behind the fro
   expect(leanServe).toContain("/api/auth/websocket-ticket/rpc");
   expect(leanServe).toContain("/api/auth/websocket-ticket/media");
   expect(leanServe).toContain("nativeAuthorized");
+  expect(leanServe).toContain("allowFallbackHttp");
+  expect(leanServe).toContain("allowFallbackWebSocket");
+  expect(leanServe).toContain("hasNodeOrchestrationProjection");
   expect(leanServe).toContain("/api/orchestration/shell");
   expect(leanServe).toContain("emptyShellSnapshot");
   expect(leanServe).toContain("hasShellState");
