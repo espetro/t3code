@@ -26,7 +26,7 @@ permissions:
 
 concurrency:
   group: native-scriptc-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   milestone:
@@ -79,7 +79,7 @@ jobs:
             extra+=(--npm-static @cutils/sqlite --ffi "$ffi")
           fi
           scriptc build apps/server/src/binScriptc.ts \
-            --optimization=release \
+            --optimization release \
             "${extra[@]}" \
             -o apps/server/dist/t3
           if test -f apps/server/dist/t3 && command -v vp >/dev/null; then
@@ -142,11 +142,19 @@ jobs:
           files=()
           shopt -s nullglob
           for file in apps/server/dist/t3 apps/server/dist/t3-native-* apps/server/dist/native-lean-*.json apps/server/dist/native-lean-compare.md; do
+            test -e "$file" || continue
             files+=("$file")
           done
           if gh release view "$tag" >/dev/null 2>&1; then
             test ${#files[@]} -eq 0 || gh release upload "$tag" "${files[@]}" --clobber
             gh release edit "$tag" --notes-file "$notes" --prerelease --latest=false
+          elif test ${#files[@]} -eq 0; then
+            gh release create "$tag" \
+              --target "$GITHUB_SHA" \
+              --title "Native scriptc ${tag}" \
+              --notes-file "$notes" \
+              --prerelease \
+              --latest=false
           else
             gh release create "$tag" \
               --target "$GITHUB_SHA" \
