@@ -183,9 +183,19 @@ const hasDesktopBootstrapToken = (options: NativeRuntimeOptions, token: string):
   return false;
 };
 
-const hasNativeAccess = (options: NativeRuntimeOptions, token: string): boolean =>
-  verifyAuthSessionToken(options.baseDir, token) !== undefined ||
-  hasDesktopBootstrapToken(options, token);
+const envDevAuthToken = (): string | undefined => {
+  const value = process.env.T3CODE_DEV_AUTH_TOKEN;
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  return trimmed.length >= 32 ? trimmed : undefined;
+};
+
+const hasNativeAccess = (options: NativeRuntimeOptions, token: string): boolean => {
+  if (verifyAuthSessionToken(options.baseDir, token) !== undefined) return true;
+  if (hasDesktopBootstrapToken(options, token)) return true;
+  const envToken = envDevAuthToken();
+  return envToken !== undefined && timingSafeStringEqual(envToken, token);
+};
 
 const desktopReadinessProof = (secret: string, challenge: string): string =>
   hmacHex(secret, `t3-desktop-readiness:${challenge}`);
@@ -508,14 +518,16 @@ const nativeShellStatePath = (baseDir: string) =>
   NodePath.join(baseDir, "userdata", "native-shell.json");
 
 // Existing Node installs keep their projection rows. Native-shell.json must not
-// hide them: if either projection table is occupied, the shell goes to Node.
+// hide them. Official 0.1.10 stores occupancy in v1 projection_projects plus
+// v2 orchestration_v2_projection_threads (v1 projection_threads can be empty).
 const shellHistoryCache = new Map<string, boolean>();
 
 const hasShellState = (baseDir: string): boolean => {
   if (shellHistoryCache.get(baseDir) === true) return true;
   const next = hasNodeOrchestrationProjection(
     countRows(baseDir, "projection_projects"),
-    countRows(baseDir, "projection_threads"),
+    countRows(baseDir, "projection_threads") +
+      countRows(baseDir, "orchestration_v2_projection_threads"),
   );
   if (next) shellHistoryCache.set(baseDir, true);
   return next;

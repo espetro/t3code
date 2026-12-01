@@ -1,6 +1,6 @@
 import { expect, it } from "vite-plus/test";
 
-import { resolveNativeServeBind } from "./nativeServeBind.ts";
+import { canRunServeNatively, resolveNativeServeBind } from "./nativeServeBind.ts";
 
 it("honors T3CODE_PORT and T3CODE_LAN when flags are omitted", () => {
   expect(resolveNativeServeBind({ env: {} })).toEqual({ host: "127.0.0.1", port: 13773 });
@@ -19,4 +19,30 @@ it("honors T3CODE_PORT and T3CODE_LAN when flags are omitted", () => {
     host: "10.0.0.2",
     port: 13773,
   });
+  expect(resolveNativeServeBind({ lanFlag: true, env: {} })).toEqual({
+    host: "0.0.0.0",
+    port: 13773,
+  });
+});
+
+it("keeps official serve flags on the native front door instead of delegating", () => {
+  expect(canRunServeNatively([])).toBe(true);
+  expect(
+    canRunServeNatively([
+      "--base-dir",
+      "/tmp/t3",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "18774",
+      "--mode",
+      "web",
+      "--dev-url",
+      "http://127.0.0.1:18774",
+      "--no-browser",
+    ]),
+  ).toBe(true);
+  expect(canRunServeNatively(["--mode=web", "--no-browser"])).toBe(true);
+  expect(canRunServeNatively(["--lan"])).toBe(true);
+  expect(canRunServeNatively(["--tailscale-serve"])).toBe(false);
 });

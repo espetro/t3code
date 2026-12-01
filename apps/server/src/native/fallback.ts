@@ -134,7 +134,7 @@ function httpExchange(
         port,
         path,
         method: "GET",
-        timeout: 2_000,
+        timeout: 15_000,
         headers,
       },
       (response) => {
@@ -163,19 +163,23 @@ async function waitForFallback(
   accessToken: string,
 ): Promise<void> {
   const deadline = Date.now() + 120_000;
-  const bearer = { authorization: `Bearer ${accessToken}` };
-  const withProtocol = { ...bearer, "x-t3-orchestration-protocol": "2" };
+  const withProtocol = {
+    authorization: `Bearer ${accessToken}`,
+    "x-t3-orchestration-protocol": "2",
+  };
+  let lastStatus = 0;
   while (Date.now() < deadline) {
     if (child.exitCode !== null) {
       throw new Error(`Fallback server exited with code ${String(child.exitCode)}.`);
     }
     const current = await httpExchange(port, "/api/orchestration/shell", withProtocol);
+    lastStatus = current.status;
     if (current.status === 200) return;
-    const legacy = await httpExchange(port, "/api/orchestration/shell", bearer);
-    if (legacy.status === 200) return;
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  throw new Error("Fallback server did not become ready within 120 seconds.");
+  throw new Error(
+    `Fallback server did not become ready within 120 seconds (last /api/orchestration/shell status ${String(lastStatus)}).`,
+  );
 }
 
 const fallbackInvocation = (baseDir: string) =>

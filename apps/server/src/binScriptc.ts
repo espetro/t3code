@@ -18,7 +18,11 @@ import {
 import { gitExec } from "./native/nativeGit.ts";
 import { runLeanServe } from "./native/leanServe.ts";
 import { resolveFallbackInvocation } from "./native/nativeFallbackResolve.ts";
-import { resolveNativeServeBind } from "./native/nativeServeBind.ts";
+import {
+  canRunServeNatively,
+  NATIVE_SERVE_VALUE_FLAGS,
+  resolveNativeServeBind,
+} from "./native/nativeServeBind.ts";
 
 interface DesktopBootstrap {
   readonly mode: "desktop";
@@ -84,7 +88,7 @@ const valueAfter = (args: ReadonlyArray<string>, name: string): string | undefin
 };
 
 const positionalArgs = (args: ReadonlyArray<string>): ReadonlyArray<string> => {
-  const flagsWithValues = new Set(["--base-dir", "--host", "--port"]);
+  const flagsWithValues = new Set<string>(NATIVE_SERVE_VALUE_FLAGS);
   const positional: Array<string> = [];
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
@@ -102,6 +106,7 @@ const serveFlags = (args: ReadonlyArray<string>): ServeFlags => {
   const bind = resolveNativeServeBind({
     hostFlag: valueAfter(args, "--host"),
     portFlag: valueAfter(args, "--port"),
+    lanFlag: args.includes("--lan"),
   });
   return {
     baseDir:
@@ -113,16 +118,6 @@ const serveFlags = (args: ReadonlyArray<string>): ServeFlags => {
     port: bind.port,
     ...(positionalArgs(args)[0] === undefined ? {} : { projectPath: positionalArgs(args)[0] }),
   };
-};
-
-const NATIVE_SERVE_FLAGS = new Set(["--base-dir", "--host", "--port"]);
-
-const canRunNatively = (args: ReadonlyArray<string>): boolean => {
-  for (const arg of args) {
-    if (!arg.startsWith("-")) continue;
-    if (!NATIVE_SERVE_FLAGS.has(arg)) return false;
-  }
-  return true;
 };
 
 const delegate = (args: ReadonlyArray<string>): Promise<number> =>
@@ -673,7 +668,7 @@ const main = async () => {
       command !== "serve" &&
       command !== "start" &&
       command.startsWith("--") === false) ||
-    !canRunNatively(commandArgs)
+    !canRunServeNatively(commandArgs)
   ) {
     process.exitCode = await delegate(args);
     return;

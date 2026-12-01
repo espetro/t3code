@@ -11,7 +11,7 @@ it("prefers a beside bin.mjs, then the newest installed runtime, over PATH node 
   const native = NodePath.join(root, "t3-native");
   NodeFS.writeFileSync(native, "");
   expect(
-    resolveFallbackInvocation({ execPath: native, baseDir: root, env: {} }),
+    resolveFallbackInvocation({ execPath: native, baseDir: root, env: { HOME: root } }),
   ).toBeUndefined();
 
   NodeFS.writeFileSync(NodePath.join(root, "bin.mjs"), "");
