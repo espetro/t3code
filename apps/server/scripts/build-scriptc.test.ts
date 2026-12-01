@@ -57,6 +57,8 @@ it("accepts desktop bootstrap launches without delegating to Node", () => {
 
   const binScriptc = read("../src/binScriptc.ts");
   expect(binScriptc).toContain("runNativePair");
+  expect(binScriptc).toContain("runNativeDoctor");
+  expect(binScriptc).toContain("runNativeThread");
   expect(binScriptc).toContain("renderTerminalQrCode");
   expect(binScriptc).toContain("server-runtime.json");
 
@@ -94,6 +96,14 @@ it("serves native browser bootstrap auth and trusts fallback only behind the fro
   expect(leanServe).toContain("server.getProviderRuntimeModeLimits");
   expect(leanServe).toContain("orchestration.launchThread");
   expect(leanServe).toContain("orchestration.getThreadProjection");
+  expect(leanServe).toContain("orchestration.searchThread");
+  expect(leanServe).toContain("orchestration.getTurnDiff");
+  expect(leanServe).toContain("orchestration.getOlderSettledThreads");
+  expect(leanServe).toContain("assets.createUrl");
+  expect(leanServe).toContain("attachments.createUploadUrl");
+  expect(leanServe).toContain("/api/auth/connect-devices/approve");
+  expect(leanServe).toContain("server.updateSettings");
+  expect(leanServe).toContain("readVcsSnapshot");
   expect(leanServe).toContain("orchestration.getArchivedShellSnapshot");
   expect(leanServe).toContain("subscribeDiscoveredLocalServers");
   expect(leanServe).toContain("scheduledTasks.subscribe");

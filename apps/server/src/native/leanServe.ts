@@ -13,12 +13,30 @@ import { DEFAULT_SERVER_CONFIG_JSON } from "./defaultServerConfig.ts";
 import { ensureFallback, fallbackActive, proxyHttp, proxyWebSocketUpgrade } from "./fallback.ts";
 import { SCHEMA_SNAPSHOT_SQL } from "./schemaSnapshot.ts";
 import {
+  approveConnectDevice,
   consumePairingLink,
   createPairingLink,
   ensureAuthSchema,
   issueAuthSession,
+  listConnectDevices,
+  listPairingLinks,
+  revokeConnectDevice,
   verifyAuthSessionToken,
 } from "./authStore.ts";
+import {
+  createAssetUrl,
+  createUploadUrl,
+  mimeFromPath,
+  resolveAssetFile,
+  storeUpload,
+} from "./nativeAssets.ts";
+import {
+  appendCommandOutput,
+  replaceCommandOutput,
+  snapshotCommandOutput,
+  subscribeCommandOutput,
+} from "./nativeCommandOutput.ts";
+import { gitDiff, readVcsSnapshot } from "./nativeGit.ts";
 import { runNativeAgentTurn } from "./nativeAgent.ts";
 import { spawnClaudeTurn } from "./nativeClaudeProvider.ts";
 
@@ -53,6 +71,9 @@ interface NativeThreadRecord {
   readonly runs: Array<Record<string, unknown>>;
   readonly messages: Array<Record<string, unknown>>;
   readonly turnItems: Array<Record<string, unknown>>;
+  readonly runtimeRequests: Array<Record<string, unknown>>;
+  readonly checkpoints: Array<Record<string, unknown>>;
+  readonly plans: Array<Record<string, unknown>>;
   readonly events: Array<{ readonly sequence: number; readonly event: Record<string, unknown> }>;
 }
 
@@ -61,6 +82,23 @@ interface NativeShellState {
   readonly projects: Array<Record<string, unknown>>;
   readonly threads: Array<NativeThreadRecord>;
 }
+
+const emptyNativeThreadCollections = () => ({
+  runtimeRequests: [] as Array<Record<string, unknown>>,
+  checkpoints: [] as Array<Record<string, unknown>>,
+  plans: [] as Array<Record<string, unknown>>,
+});
+
+const hydrateNativeThreadRecord = (record: NativeThreadRecord): NativeThreadRecord => ({
+  thread: record.thread,
+  runs: record.runs ?? [],
+  messages: record.messages ?? [],
+  turnItems: record.turnItems ?? [],
+  runtimeRequests: record.runtimeRequests ?? [],
+  checkpoints: record.checkpoints ?? [],
+  plans: record.plans ?? [],
+  events: record.events ?? [],
+});
 
 interface EventRow {
   readonly sequence: number;
@@ -450,13 +488,15 @@ const countRows = (baseDir: string, table: string): number => {
   }
 };
 
-const hasShellState = (baseDir: string): boolean =>
-  countRows(baseDir, "orchestration_events") > 0 ||
-  countRows(baseDir, "orchestration_v2_events") > 0 ||
-  countRows(baseDir, "projection_projects") > 0;
-
 const nativeShellStatePath = (baseDir: string) =>
   NodePath.join(baseDir, "userdata", "native-shell.json");
+
+// Fall back only for an existing Node projection that native did not create.
+// Native writes upstream-compatible event rows, so event-table occupancy is no
+// longer a fallback trigger.
+const hasShellState = (baseDir: string): boolean =>
+  countRows(baseDir, "projection_projects") > 0 &&
+  !NodeFS.existsSync(nativeShellStatePath(baseDir));
 
 const nativeShellJournalPath = (baseDir: string) =>
   NodePath.join(baseDir, "userdata", "native-shell-journal.jsonl");
@@ -509,7 +549,9 @@ const readNativeShellState = (baseDir: string): NativeShellState => {
       const state = {
         sequence: Number(Reflect.get(parsed, "sequence") ?? 0),
         projects: Array.isArray(projects) ? (projects as Array<Record<string, unknown>>) : [],
-        threads: Array.isArray(threads) ? (threads as Array<NativeThreadRecord>) : [],
+        threads: Array.isArray(threads)
+          ? (threads as Array<NativeThreadRecord>).map(hydrateNativeThreadRecord)
+          : [],
       };
       nativeShellStateCache[baseDir] = state;
       replayNativeShellJournal(baseDir, state);
@@ -583,6 +625,7 @@ const applyNativeJournalEvent = (
         runs: [],
         messages: [],
         turnItems: [],
+        ...emptyNativeThreadCollections(),
         events: [],
       });
     }
@@ -806,12 +849,16 @@ const nativeThreadProjection = (record: NativeThreadRecord) => ({
   providerSessions: [],
   providerThreads: [],
   providerTurns: [],
-  runtimeRequests: [],
+  runtimeRequests: record.runtimeRequests,
   messages: record.messages,
-  plans: [],
+  plans: record.plans,
   turnItems: record.turnItems,
-  checkpointScopes: [],
-  checkpoints: [],
+  checkpointScopes: record.checkpoints.map((checkpoint) => ({
+    id: Reflect.get(checkpoint, "id"),
+    threadId: Reflect.get(record.thread, "id"),
+    repositoryPath: Reflect.get(checkpoint, "repositoryPath") ?? null,
+  })),
+  checkpoints: record.checkpoints,
   contextHandoffs: [],
   contextTransfers: [],
   visibleTurnItems: record.turnItems.map((item, index) => ({
@@ -887,6 +934,21 @@ const appendNativeThreadEvents = (
     threadId: String(Reflect.get(record.thread, "id")),
     events: written,
   });
+  try {
+    appendEvents(
+      baseDir,
+      String(Reflect.get(record.thread, "id")),
+      written[0]?.event.id ?? NodeCrypto.randomUUID(),
+      written.map((row) => ({
+        id: String(Reflect.get(row.event, "id")),
+        type: String(Reflect.get(row.event, "type")),
+        occurredAt: String(Reflect.get(row.event, "occurredAt")),
+        payload: Reflect.get(row.event, "payload"),
+      })),
+    );
+  } catch {
+    // Dual-write is best-effort: native-shell.json remains the live store.
+  }
   publishNativeThreadEvents(String(Reflect.get(record.thread, "id")), written);
   return sequence;
 };
@@ -912,19 +974,6 @@ const nativeTurnItemBase = (
   startedAt: now,
   completedAt: now,
   updatedAt: now,
-});
-
-const nativeVcsNoRepoSnapshot = () => ({
-  _tag: "snapshot",
-  local: {
-    isRepo: false,
-    hasPrimaryRemote: false,
-    isDefaultRef: false,
-    refName: null,
-    hasWorkingTreeChanges: false,
-    workingTree: { files: [], insertions: 0, deletions: 0 },
-  },
-  remote: null,
 });
 
 const ensureNativeScratchProject = (baseDir: string): string => {
@@ -1086,32 +1135,6 @@ const replaceCheckedAt = (value: unknown, now: string) => {
   }
 };
 
-const defaultKeybindingsHash = "b43e2bddf68cace2476f2e70d1c6b4db028bcbc7d20efedf1474587b17faae22";
-
-const hasDefaultKeybindings = (baseDir: string): boolean => {
-  const file = NodePath.join(baseDir, "userdata", "keybindings.json");
-  if (!NodeFS.existsSync(file)) return true;
-  try {
-    return (
-      NodeCrypto.createHash("sha256").update(NodeFS.readFileSync(file)).digest("hex") ===
-      defaultKeybindingsHash
-    );
-  } catch {
-    return false;
-  }
-};
-
-const hasDefaultSettings = (baseDir: string): boolean => {
-  const file = NodePath.join(baseDir, "userdata", "settings.json");
-  if (!NodeFS.existsSync(file)) return true;
-  try {
-    const contents = NodeFS.readFileSync(file, "utf8").trim();
-    return contents === "" || contents === "{}";
-  } catch {
-    return false;
-  }
-};
-
 const binaryOnPath = (name: string): boolean => {
   const pathValue = process.env.PATH ?? "";
   const delimiter = process.platform === "win32" ? ";" : ":";
@@ -1125,11 +1148,39 @@ const binaryOnPath = (name: string): boolean => {
   return false;
 };
 
-const canUseNativeServerConfig = (baseDir: string, payload: Record<string, unknown>): boolean =>
-  payload.workspaceSnapshotsOnDemand === true &&
-  hasDefaultSettings(baseDir) &&
-  hasDefaultKeybindings(baseDir) &&
-  !binaryOnPath("codex");
+const probeBinaryVersion = (name: string): string | undefined => {
+  try {
+    const result = NodeChildProcess.spawnSync(name, ["--version"], {
+      encoding: "utf8",
+      timeout: 2_000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const line = (typeof result.stdout === "string" ? result.stdout : "").split("\n")[0]?.trim();
+    return line !== undefined && line.length > 0 ? line.slice(0, 80) : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const overlayNativeSettings = (config: Record<string, unknown>, baseDir: string) => {
+  const file = NodePath.join(baseDir, "userdata", "settings.json");
+  if (!NodeFS.existsSync(file)) return;
+  try {
+    const parsed: unknown = JSON.parse(NodeFS.readFileSync(file, "utf8"));
+    if (typeof parsed !== "object" || parsed === null) return;
+    const current = Reflect.get(config, "settings");
+    if (typeof current === "object" && current !== null) {
+      Object.assign(current as Record<string, unknown>, parsed as Record<string, unknown>);
+    } else {
+      Reflect.set(config, "settings", parsed);
+    }
+  } catch {
+    // Leave the generated defaults.
+  }
+};
+
+const canUseNativeServerConfig = (_baseDir: string, payload: Record<string, unknown>): boolean =>
+  payload.workspaceSnapshotsOnDemand === true;
 
 const nativeServerConfig = (options: NativeRuntimeOptions): Record<string, unknown> => {
   const now = new Date().toISOString();
@@ -1219,6 +1270,27 @@ const nativeServerConfig = (options: NativeRuntimeOptions): Record<string, unkno
       skills: [],
     });
   }
+  if (Array.isArray(providers) && binaryOnPath("codex")) {
+    providers.splice(1, 0, {
+      instanceId: "codex",
+      driver: "codex",
+      displayName: "Codex",
+      showInteractionModeToggle: false,
+      reportsContextWindow: true,
+      supportedRuntimeModes: ["full-access"],
+      enabled: true,
+      installed: true,
+      version: probeBinaryVersion("codex") ?? "native",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: now,
+      models: [
+        { slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, isDefault: true, capabilities: null },
+      ],
+      slashCommands: [],
+      skills: [],
+    });
+  }
   if (Array.isArray(providers) && binaryOnPath("claude")) {
     providers.splice(1, 0, {
       instanceId: "claude",
@@ -1229,7 +1301,7 @@ const nativeServerConfig = (options: NativeRuntimeOptions): Record<string, unkno
       supportedRuntimeModes: ["full-access", "supervised"],
       enabled: true,
       installed: true,
-      version: "native",
+      version: probeBinaryVersion("claude") ?? "native",
       status: "ready",
       auth: { status: "authenticated" },
       checkedAt: now,
@@ -1284,6 +1356,7 @@ const nativeServerConfig = (options: NativeRuntimeOptions): Record<string, unkno
       });
     }
   }
+  overlayNativeSettings(config, options.baseDir);
   replaceCheckedAt(config, now);
   return config;
 };
@@ -1357,14 +1430,21 @@ const nativeLifecycleEvents = (options: NativeRuntimeOptions): Array<Record<stri
   ];
 };
 
-const nativeAuthAccessSnapshot = () => {
+const nativeAuthAccessSnapshot = (baseDir: string) => {
   const now = new Date().toISOString();
   return {
     version: 1,
     revision: 1,
     type: "snapshot",
     payload: {
-      pairingLinks: [],
+      pairingLinks: listPairingLinks(baseDir).map((link) => ({
+        id: link.id,
+        subject: link.subject,
+        scopes: link.scopes,
+        createdAt: new Date(link.createdAt).toISOString(),
+        expiresAt: new Date(link.expiresAt).toISOString(),
+        ...(link.label === null ? {} : { label: link.label }),
+      })),
       clientSessions: [
         {
           sessionId: `native-${NodeCrypto.randomBytes(32).toString("hex")}`,
@@ -1388,7 +1468,12 @@ const nativeAuthAccessSnapshot = () => {
           current: true,
         },
       ],
-      connectDevices: [],
+      connectDevices: listConnectDevices(baseDir).map((device) => ({
+        proofKeyThumbprint: device.proofKeyThumbprint,
+        verificationCode: device.verificationCode,
+        ...(device.client === null ? {} : { client: device.client }),
+        approvedAt: device.approvedAt,
+      })),
     },
   };
 };
@@ -1396,6 +1481,20 @@ const nativeAuthAccessSnapshot = () => {
 const bearerToken = (header: string | undefined): string => {
   const match = /^Bearer\s+(\S+)/i.exec(header ?? "");
   return match === null ? "" : String(match[1]);
+};
+
+const nativeRequestCredential = (
+  request: NodeHttp.IncomingMessage,
+  options: NativeRuntimeOptions,
+): string => {
+  const bearer = bearerToken(
+    typeof request.headers.authorization === "string" ? request.headers.authorization : undefined,
+  );
+  if (bearer.length > 0) return bearer;
+  return cookieToken(
+    typeof request.headers.cookie === "string" ? request.headers.cookie : undefined,
+    nativeSessionCookieName(options),
+  );
 };
 
 const sendHttp = (
@@ -1836,6 +1935,7 @@ const completeNativeAssistantTurn = async (
         : await fetchNativeAssistantText(history, emitPartial)
       : await (async () => {
           const toolItems: Array<Record<string, unknown>> = [];
+          let lastCommandItemId: string | undefined;
           const agentResult = await runNativeAgentTurn({
             apiKey: aiConfig.apiKey,
             baseUrl: aiConfig.baseUrl,
@@ -1846,18 +1946,23 @@ const completeNativeAssistantTurn = async (
             onToolEvent: (event) => {
               if (event.kind !== "command" && event.kind !== "file-change") return;
               const itemNow = nowIso();
+              const itemId = NodeCrypto.randomUUID();
               const item: Record<string, unknown> = {
                 ...nativeTurnItemBase(
-                  NodeCrypto.randomUUID(),
+                  itemId,
                   threadId,
                   runId,
                   record.turnItems.length + toolItems.length,
                   itemNow,
                 ),
                 ...(event.kind === "command"
-                  ? { type: "command_execution", input: event.detail, title: event.title }
+                  ? { type: "command_execution", input: event.detail, title: event.title, output: "" }
                   : { type: "file_change", fileName: event.detail, title: event.title }),
               };
+              if (event.kind === "command") {
+                lastCommandItemId = itemId;
+                replaceCommandOutput(threadId, itemId, "", true);
+              }
               toolItems.push(item);
               record.turnItems.push(item);
               const toolSequence = appendNativeThreadEvents(
@@ -1867,6 +1972,16 @@ const completeNativeAssistantTurn = async (
                 [{ type: "turn-item.updated", payload: { ...item } }],
               );
               publishNativeShellThread(toolSequence, record);
+            },
+            onCommandChunk: (chunk) => {
+              if (lastCommandItemId === undefined) return;
+              appendCommandOutput(threadId, lastCommandItemId, chunk.chunk, !chunk.done);
+              const item = record.turnItems.find(
+                (candidate) => Reflect.get(candidate, "id") === lastCommandItemId,
+              );
+              if (item !== undefined && chunk.chunk.length > 0) {
+                Reflect.set(item, "output", `${String(Reflect.get(item, "output") ?? "")}${chunk.chunk}`);
+              }
             },
           });
           return { text: agentResult.text, error: agentResult.error };
@@ -1899,10 +2014,22 @@ const completeNativeAssistantTurn = async (
     text: result.text,
     updatedAt: now,
   });
+  const checkpoint = {
+    id: `checkpoint:${runId}`,
+    threadId,
+    runId,
+    createdAt: now,
+    kind: "turn",
+    repositoryPath:
+      projectRow !== undefined ? Reflect.get(projectRow, "workspaceRoot") ?? null : null,
+  };
+  record.checkpoints.push(checkpoint);
+  Reflect.set(completedRun, "checkpointId", checkpoint.id);
   const sequence = appendNativeThreadEvents(baseDir, readNativeShellState(baseDir), record, [
     { type: "message.updated", payload: { ...assistantMessage } },
     { type: "turn-item.updated", payload: { ...assistantItem } },
     { type: "run.updated", payload: completedRun },
+    { type: "checkpoint.created", payload: checkpoint },
   ]);
   publishNativeShellThread(sequence, record);
 };
@@ -2013,7 +2140,9 @@ const handleDispatch = (
     payload.type !== "thread.snooze" &&
     payload.type !== "thread.unsnooze" &&
     payload.type !== "thread.delete" &&
-    payload.type !== "thread.stop"
+    payload.type !== "thread.stop" &&
+    payload.type !== "thread.model-selection.set" &&
+    payload.type !== "checkpoint.rollback"
   ) {
     closeForFallback(socket, options, ticket);
     return;
@@ -2153,6 +2282,72 @@ const handleDispatch = (
       sendSuccess(socket, requestId, { sequence });
       return;
     }
+    if (payload.type === "thread.model-selection.set") {
+      const record = findNativeThread(state, String(payload.threadId ?? ""));
+      if (record === undefined) {
+        sendFailure(socket, requestId, "Thread not found.");
+        return;
+      }
+      const modelSelection =
+        typeof payload.modelSelection === "object" && payload.modelSelection !== null
+          ? payload.modelSelection
+          : record.thread.modelSelection;
+      Reflect.set(record.thread, "modelSelection", modelSelection);
+      if (typeof modelSelection === "object" && modelSelection !== null) {
+        Reflect.set(
+          record.thread,
+          "providerInstanceId",
+          Reflect.get(modelSelection, "instanceId") ?? Reflect.get(record.thread, "providerInstanceId"),
+        );
+      }
+      Reflect.set(record.thread, "updatedAt", now);
+      const sequence = appendNativeThreadEvents(options.baseDir, state, record, [
+        { type: "thread.model-selection.set", payload: record.thread },
+      ]);
+      publishNativeShellThread(sequence, record);
+      sendSuccess(socket, requestId, { sequence });
+      return;
+    }
+    if (payload.type === "checkpoint.rollback") {
+      const record = findNativeThread(state, String(payload.threadId ?? ""));
+      if (record === undefined) {
+        sendFailure(socket, requestId, "Thread not found.");
+        return;
+      }
+      const liveProcess = nativeTurnProcesses[String(Reflect.get(record.thread, "id") ?? "")];
+      if (liveProcess !== undefined) liveProcess.kill("SIGTERM");
+      const lastRun = record.runs[record.runs.length - 1];
+      if (lastRun !== undefined) {
+        const runId = Reflect.get(lastRun, "id");
+        record.runs.pop();
+        for (let index = record.messages.length - 1; index >= 0; index -= 1) {
+          if (Reflect.get(record.messages[index] ?? {}, "runId") === runId) {
+            record.messages.splice(index, 1);
+          }
+        }
+        for (let index = record.turnItems.length - 1; index >= 0; index -= 1) {
+          if (Reflect.get(record.turnItems[index] ?? {}, "runId") === runId) {
+            record.turnItems.splice(index, 1);
+          }
+        }
+        for (let index = record.checkpoints.length - 1; index >= 0; index -= 1) {
+          if (Reflect.get(record.checkpoints[index] ?? {}, "runId") === runId) {
+            record.checkpoints.splice(index, 1);
+          }
+        }
+      }
+      Reflect.set(record.thread, "activeRunId", null);
+      Reflect.set(record.thread, "status", "idle");
+      Reflect.set(record.thread, "updatedAt", now);
+      const previous = record.runs[record.runs.length - 1];
+      Reflect.set(record.thread, "latestRunId", previous === undefined ? null : Reflect.get(previous, "id"));
+      const sequence = appendNativeThreadEvents(options.baseDir, state, record, [
+        { type: "checkpoint.rollback", payload: record.thread },
+      ]);
+      publishNativeShellThread(sequence, record);
+      sendSuccess(socket, requestId, { sequence });
+      return;
+    }
     if (payload.type === "thread.create") {
       const threadId = String(payload.threadId ?? NodeCrypto.randomUUID());
       const projectId = String(payload.projectId ?? "");
@@ -2195,6 +2390,7 @@ const handleDispatch = (
         runs: [],
         messages: [],
         turnItems: [],
+        ...emptyNativeThreadCollections(),
         events: [],
       };
       state.threads.push(record);
@@ -2213,6 +2409,35 @@ const handleDispatch = (
       return;
     }
     const thread = record.thread;
+    const incomingSelection = (
+      typeof payload.modelSelection === "object" && payload.modelSelection !== null
+        ? payload.modelSelection
+        : Reflect.get(thread, "modelSelection")
+    ) as Record<string, unknown>;
+    const incomingProvider =
+      Reflect.get(incomingSelection, "instanceId") ??
+      Reflect.get(thread, "providerInstanceId") ??
+      "devReplay";
+    if (incomingProvider === "codex") {
+      closeForFallback(socket, options, ticket);
+      return;
+    }
+    const dispatchMode = payload.dispatchMode;
+    const steer =
+      payload.deliveryIntent === "steer" ||
+      (typeof dispatchMode === "object" &&
+        dispatchMode !== null &&
+        Reflect.get(dispatchMode, "type") === "steer_active");
+    if (steer && nativeTurnProcesses[threadId] !== undefined) {
+      nativeTurnProcesses[threadId]?.kill("SIGTERM");
+      record.runtimeRequests.push({
+        id: NodeCrypto.randomUUID(),
+        threadId,
+        kind: "steer",
+        text: String(payload.text ?? ""),
+        createdAt: now,
+      });
+    }
     const text = String(payload.text ?? "");
     const messageId = String(payload.messageId ?? NodeCrypto.randomUUID());
     const assistantMessageId = NodeCrypto.randomUUID();
@@ -2268,7 +2493,7 @@ const handleDispatch = (
       creationSource: payload.creationSource ?? "web",
       type: "user_message",
       messageId,
-      inputIntent: "turn_start",
+      inputIntent: steer ? "steer" : "turn_start",
       text,
       attachments,
     };
@@ -2362,6 +2587,7 @@ const handleLaunchThread = (
       runs: [],
       messages: [],
       turnItems: [],
+      ...emptyNativeThreadCollections(),
       events: [],
     };
     state.threads.push(record);
@@ -2599,7 +2825,11 @@ const handleRpcMessage = (
     return;
   }
   if (method === "subscribeVcsStatus") {
-    sendChunk(socket, requestId, [nativeVcsNoRepoSnapshot()]);
+    const cwd =
+      typeof payload.cwd === "string" && payload.cwd.length > 0
+        ? payload.cwd
+        : options.projectPath ?? process.cwd();
+    sendChunk(socket, requestId, [readVcsSnapshot(cwd)]);
     return;
   }
   if (method === "subscribeProjectClones") {
@@ -2607,7 +2837,7 @@ const handleRpcMessage = (
     return;
   }
   if (method === "subscribeAuthAccess") {
-    sendChunk(socket, requestId, [nativeAuthAccessSnapshot()]);
+    sendChunk(socket, requestId, [nativeAuthAccessSnapshot(options.baseDir)]);
     return;
   }
   if (method === "server.getProviderRuntimeModeLimits") {
@@ -2615,13 +2845,27 @@ const handleRpcMessage = (
     return;
   }
   if (method === "server.refreshProviders") {
-    const instanceId = Reflect.get(payload, "instanceId");
-    if (typeof instanceId === "string" && instanceId !== "devReplay") {
-      closeForFallback(socket, options, ticket);
-      return;
-    }
     const config = nativeServerConfig(options);
     sendSuccess(socket, requestId, { providers: Reflect.get(config, "providers") ?? [] });
+    return;
+  }
+  if (method === "server.updateSettings") {
+    const patch = payload.patch;
+    const file = NodePath.join(options.baseDir, "userdata", "settings.json");
+    NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });
+    let current: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = JSON.parse(NodeFS.readFileSync(file, "utf8"));
+      if (typeof parsed === "object" && parsed !== null) current = parsed as Record<string, unknown>;
+    } catch {
+      current = {};
+    }
+    if (typeof patch === "object" && patch !== null) {
+      Object.assign(current, patch);
+    }
+    NodeFS.writeFileSync(file, `${JSON.stringify(current, null, 2)}\n`);
+    const config = nativeServerConfig(options);
+    sendSuccess(socket, requestId, Reflect.get(config, "settings") ?? current);
     return;
   }
   if (method === "agentSessions.scan") {
@@ -2701,13 +2945,17 @@ const handleRpcMessage = (
     return;
   }
   if (method === "orchestration.subscribeCommandOutput") {
-    // Native command items capture output at completion, so the stream is a
-    // single replace frame: there is no incremental tail to append. running is
-    // true while the owning run is still active so expanded rows render the
-    // in-progress state instead of a premature final frame.
     const state = readNativeShellState(options.baseDir);
     const record = findNativeThread(state, String(payload.threadId ?? ""));
     const itemId = String(payload.itemId ?? "");
+    const live = snapshotCommandOutput(String(payload.threadId ?? ""), itemId);
+    if (live !== undefined) {
+      sendChunk(socket, requestId, [live]);
+      subscribeCommandOutput(String(payload.threadId ?? ""), itemId, (frame) => {
+        sendChunk(socket, requestId, [frame]);
+      });
+      return;
+    }
     const item =
       record === undefined
         ? undefined
@@ -2729,6 +2977,9 @@ const handleRpcMessage = (
           running,
         },
       ]);
+      subscribeCommandOutput(String(payload.threadId ?? ""), itemId, (frame) => {
+        sendChunk(socket, requestId, [frame]);
+      });
     }
     return;
   }
@@ -2797,6 +3048,130 @@ const handleRpcMessage = (
   }
   if (method === "orchestration.launchThread") {
     handleLaunchThread(socket, options, requestId, payload);
+    return;
+  }
+  if (method === "orchestration.searchThread" || method === "orchestration.searchThreadStream") {
+    const state = readNativeShellState(options.baseDir);
+    const record = findNativeThread(state, String(payload.threadId ?? ""));
+    const query = String(payload.query ?? "").toLowerCase();
+    const matches: Array<Record<string, unknown>> = [];
+    if (record !== undefined && query.length > 0) {
+      for (const item of record.turnItems) {
+        const text = String(Reflect.get(item, "text") ?? Reflect.get(item, "input") ?? "");
+        if (text.toLowerCase().includes(query)) {
+          matches.push({
+            entryId: String(Reflect.get(item, "id") ?? ""),
+            runId: Reflect.get(item, "runId") ?? null,
+            occurrence: 0,
+          });
+        }
+      }
+    }
+    const requested = typeof payload.index === "number" ? payload.index : 0;
+    const activeIndex =
+      matches.length === 0 ? 0 : Math.min(Math.max(0, requested), matches.length - 1);
+    const result = {
+      complete: true,
+      snapshotSequence: state.sequence,
+      totalMatches: matches.length,
+      activeIndex,
+      match: matches[activeIndex] ?? null,
+      navigation: matches.map((match) => ({
+        entryId: match.entryId,
+        runId: match.runId,
+        startIndex: 0,
+        count: 1,
+      })),
+    };
+    if (method === "orchestration.searchThreadStream") {
+      sendChunk(socket, requestId, [result]);
+    }
+    sendSuccess(socket, requestId, result);
+    return;
+  }
+  if (method === "orchestration.getTurnDiff" || method === "orchestration.getFullThreadDiff") {
+    const state = readNativeShellState(options.baseDir);
+    const record = findNativeThread(state, String(payload.threadId ?? ""));
+    if (record === undefined) {
+      sendFailure(socket, requestId, "Thread not found.");
+      return;
+    }
+    const workspace =
+      typeof Reflect.get(record.thread, "worktreePath") === "string"
+        ? String(Reflect.get(record.thread, "worktreePath"))
+        : options.projectPath ?? process.cwd();
+    const fromTurnCount =
+      method === "orchestration.getFullThreadDiff" ? 0 : Number(payload.fromTurnCount ?? 0);
+    const toTurnCount = Number(payload.toTurnCount ?? record.runs.length);
+    sendSuccess(socket, requestId, {
+      threadId: Reflect.get(record.thread, "id"),
+      fromTurnCount,
+      toTurnCount,
+      diff: gitDiff(workspace, payload.ignoreWhitespace === true),
+    });
+    return;
+  }
+  if (method === "orchestration.getOlderSettledThreads") {
+    const state = readNativeShellState(options.baseDir);
+    const before = (
+      typeof payload.before === "object" && payload.before !== null ? payload.before : {}
+    ) as Record<string, unknown>;
+    const beforeAt = Date.parse(String(Reflect.get(before, "settledAt") ?? "")) || Date.now();
+    const limit = typeof payload.limit === "number" ? payload.limit : 20;
+    const settled = state.threads.filter((record) => {
+      if (Reflect.get(record.thread, "deletedAt") != null) return false;
+      const settledAt = Reflect.get(record.thread, "settledAt");
+      if (typeof settledAt !== "string") return false;
+      const at = Date.parse(settledAt);
+      return Number.isFinite(at) && at < beforeAt;
+    });
+    const counts: Array<Record<string, unknown>> = [];
+    const byProject = new Map<string, number>();
+    for (const record of settled) {
+      const projectId = String(Reflect.get(record.thread, "projectId") ?? "");
+      byProject.set(projectId, (byProject.get(projectId) ?? 0) + 1);
+    }
+    for (const [projectId, count] of byProject) counts.push({ projectId, count });
+    sendSuccess(socket, requestId, {
+      snapshotSequence: state.sequence,
+      threads: limit === 0 ? [] : settled.slice(0, limit).map(nativeThreadShell),
+      counts,
+    });
+    return;
+  }
+  if (method === "assets.createUrl") {
+    const resource =
+      typeof payload.resource === "object" && payload.resource !== null
+        ? (payload.resource as Record<string, unknown>)
+        : {};
+    const threadId = Reflect.get(resource, "threadId");
+    const record =
+      typeof threadId === "string"
+        ? findNativeThread(readNativeShellState(options.baseDir), threadId)
+        : undefined;
+    const workspace =
+      record !== undefined && typeof Reflect.get(record.thread, "worktreePath") === "string"
+        ? String(Reflect.get(record.thread, "worktreePath"))
+        : options.projectPath ?? process.cwd();
+    const minted = createAssetUrl(options.baseDir, resource, workspace);
+    if ("error" in minted) {
+      sendFailure(socket, requestId, minted.error);
+      return;
+    }
+    sendSuccess(socket, requestId, minted);
+    return;
+  }
+  if (method === "attachments.createUploadUrl") {
+    const minted = createUploadUrl(options.baseDir, {
+      name: String(payload.name ?? "attachment"),
+      mimeType: String(payload.mimeType ?? "application/octet-stream"),
+      sizeBytes: Number(payload.sizeBytes ?? 0),
+    });
+    if ("error" in minted) {
+      sendFailure(socket, requestId, minted.error);
+      return;
+    }
+    sendSuccess(socket, requestId, minted);
     return;
   }
   if (method === DISPATCH_COMMAND) {
@@ -3176,6 +3551,98 @@ export const listenLean = (options: {
         sendHttp(response, 200, "<!doctype html><title>pair</title>", "text/html; charset=utf-8");
         return;
       }
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/auth/connect-devices/approve"
+    ) {
+      const credential = nativeRequestCredential(request, runtimeOptions);
+      if (!hasNativeAccess(runtimeOptions, credential)) {
+        sendHttp(response, 401, "unauthorized", "text/plain; charset=utf-8");
+        return;
+      }
+      void readRequestBody(request).then((body) => {
+        let pairingLinkId = "";
+        try {
+          const parsed: unknown = JSON.parse(body);
+          if (typeof parsed === "object" && parsed !== null) {
+            pairingLinkId = String(Reflect.get(parsed, "pairingLinkId") ?? "");
+          }
+        } catch {
+          pairingLinkId = "";
+        }
+        const approved = pairingLinkId.length > 0 && approveConnectDevice(runtimeOptions.baseDir, pairingLinkId);
+        sendHttp(response, 200, JSON.stringify({ approved }), "application/json");
+      });
+      return;
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/auth/connect-devices/revoke"
+    ) {
+      const credential = nativeRequestCredential(request, runtimeOptions);
+      if (!hasNativeAccess(runtimeOptions, credential)) {
+        sendHttp(response, 401, "unauthorized", "text/plain; charset=utf-8");
+        return;
+      }
+      void readRequestBody(request).then((body) => {
+        let proofKeyThumbprint = "";
+        try {
+          const parsed: unknown = JSON.parse(body);
+          if (typeof parsed === "object" && parsed !== null) {
+            proofKeyThumbprint = String(Reflect.get(parsed, "proofKeyThumbprint") ?? "");
+          }
+        } catch {
+          proofKeyThumbprint = "";
+        }
+        const revoked =
+          proofKeyThumbprint.length > 0 &&
+          revokeConnectDevice(runtimeOptions.baseDir, proofKeyThumbprint);
+        sendHttp(response, 200, JSON.stringify({ revoked }), "application/json");
+      });
+      return;
+    }
+    if (request.method === "PUT" && url.pathname.startsWith("/api/attachments/upload/")) {
+      const credential = nativeRequestCredential(request, runtimeOptions);
+      if (!hasNativeAccess(runtimeOptions, credential)) {
+        sendHttp(response, 401, "unauthorized", "text/plain; charset=utf-8");
+        return;
+      }
+      const token = decodeURIComponent(url.pathname.slice("/api/attachments/upload/".length));
+      const chunks: Array<Buffer> = [];
+      request.on("data", (chunk: Buffer) => chunks.push(chunk));
+      request.once("end", () => {
+        const stored = storeUpload(runtimeOptions.baseDir, token, Buffer.concat(chunks));
+        if ("error" in stored) {
+          sendHttp(response, 400, stored.error, "text/plain; charset=utf-8");
+          return;
+        }
+        sendHttp(response, 204, "", "text/plain; charset=utf-8");
+      });
+      return;
+    }
+    if (request.method === "GET" && url.pathname.startsWith("/api/assets/")) {
+      const rest = url.pathname.slice("/api/assets/".length);
+      const slash = rest.indexOf("/");
+      const token = decodeURIComponent(slash < 0 ? rest : rest.slice(0, slash));
+      const resolved = resolveAssetFile(runtimeOptions.baseDir, token);
+      if (resolved === undefined) {
+        sendHttp(response, 404, "not found", "text/plain; charset=utf-8");
+        return;
+      }
+      const size = NodeFS.statSync(resolved.path).size;
+      response.writeHead(200, {
+        "content-type": resolved.mimeType || mimeFromPath(resolved.path),
+        "content-length": String(size),
+        "content-disposition": `inline; filename="${resolved.fileName.replace(/"/g, "")}"`,
+      });
+      const stream = NodeFS.createReadStream(resolved.path);
+      stream.on("data", (chunk: Buffer | string) => {
+        response.write(chunk);
+      });
+      stream.once("end", () => response.end());
+      stream.once("error", () => response.end());
+      return;
     }
     if (
       request.method === "POST" &&
