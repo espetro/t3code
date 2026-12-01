@@ -14,8 +14,8 @@ const parsePort = (value: string | undefined): number | undefined => {
 };
 
 export const resolveNativeServeBind = (input: {
-  readonly hostFlag?: string;
-  readonly portFlag?: string;
+  readonly hostFlag?: string | undefined;
+  readonly portFlag?: string | undefined;
   readonly env?: NodeJS.ProcessEnv;
 }): { readonly host: string; readonly port: number } => {
   const env = input.env ?? process.env;
