@@ -53,8 +53,6 @@ jobs:
       - name: Install scriptc compiler
         id: scriptc
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang
           npm install -g --allow-scripts=scriptc scriptc @scriptc/libnode-linux-x64-gnu
           if ! command -v scriptc >/dev/null; then
             echo "present=false" >> "$GITHUB_OUTPUT"
@@ -82,8 +80,8 @@ jobs:
             --optimization release \
             "${extra[@]}" \
             -o apps/server/dist/t3
-          if test -f apps/server/dist/t3 && command -v vp >/dev/null; then
-            T3_PACKAGE_NODE_RUNTIME=0 T3_PACKAGE_CLIENT=0 vp run --filter t3 package:scriptc || true
+          if test -f apps/server/dist/t3; then
+            T3_PACKAGE_NODE_RUNTIME=0 T3_PACKAGE_CLIENT=0 node --experimental-strip-types apps/server/scripts/package-scriptc.ts || true
           fi
 
       - name: Milestone bench

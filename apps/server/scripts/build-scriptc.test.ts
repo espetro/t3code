@@ -155,4 +155,5 @@ it("packages native runtime flavors explicitly", () => {
   expect(script).toContain("tar.zst");
   expect(script).toContain("zstdArchiveBytes");
   expect(script).toContain("T3_PACKAGE_ZSTD");
+  expect(script).toContain('if (includeNodeRuntime) required.push("bin.mjs")');
 });

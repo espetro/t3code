@@ -42,9 +42,11 @@ const bytesIn = (directory: string): number => {
 };
 
 const main = () => {
-  for (const required of ["t3", "bin.mjs", ...(includeClient ? ["client/index.html"] : [])]) {
-    if (!NodeFS.existsSync(NodePath.join(distDir, required))) {
-      throw new Error(`Missing ${required}; run node scripts/build-scriptc.ts first.`);
+  const required = ["t3", ...(includeClient ? ["client/index.html"] : [])];
+  if (includeNodeRuntime) required.push("bin.mjs");
+  for (const name of required) {
+    if (!NodeFS.existsSync(NodePath.join(distDir, name))) {
+      throw new Error(`Missing ${name}; run node scripts/build-scriptc.ts first.`);
     }
   }
   NodeFS.rmSync(packageDir, { recursive: true, force: true });
