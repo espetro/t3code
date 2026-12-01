@@ -1,0 +1,273 @@
+name: Native scriptc
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Create a GitHub prerelease with binaries and benchmark notes
+        type: boolean
+        default: true
+  push:
+    branches:
+      - "cursor/native-*"
+      - "cursor/scriptc-*"
+    tags:
+      - "native-*"
+  pull_request:
+    paths:
+      - "apps/server/src/native/**"
+      - "apps/server/src/binScriptc.ts"
+      - "apps/server/scripts/*scriptc*"
+      - "apps/server/scripts/install-macos-native.sh"
+      - "scripts/metrics/native-lean/**"
+      - ".github/workflows/native-scriptc.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: native-scriptc-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install: "false"
+
+      - name: Install workspace packages needed for the lean bench
+        run: vp install --no-frozen-lockfile --filter t3 --filter @t3tools/shared --filter @t3tools/contracts
+
+      - name: Native lean compare unit tests
+        run: node --experimental-strip-types --test scripts/metrics/native-lean/report.gates.ts
+
+      - name: Install scriptc compiler
+        id: scriptc
+        run: |
+          npm install -g --allow-scripts=scriptc scriptc @scriptc/libnode-linux-x64-gnu
+          if ! command -v scriptc >/dev/null; then
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "present=true" >> "$GITHUB_OUTPUT"
+          scriptc --version
+          root="$(npm root -g)"
+          if test -d "$root/@scriptc/libnode-linux-x64-gnu"; then
+            echo "SCRIPTC_LIBNODE=$root/@scriptc/libnode-linux-x64-gnu" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build scriptc binary
+        if: steps.scriptc.outputs.present == 'true'
+        run: |
+          mkdir -p apps/server/dist
+          ffi="apps/server/node_modules/@cutils/sqlite/ffi.json"
+          extra=()
+          if test -f "$ffi"; then
+            extra+=(--npm-static @cutils/sqlite --ffi "$ffi")
+          fi
+          scriptc build apps/server/src/binScriptc.ts \
+            --optimization release \
+            "${extra[@]}" \
+            -o apps/server/dist/t3
+          test -f apps/server/dist/t3
+          T3_PACKAGE_NODE_RUNTIME=0 T3_PACKAGE_FALLBACK=0 T3_PACKAGE_CLIENT=0 \
+            node --experimental-strip-types apps/server/scripts/package-scriptc.ts
+
+      - name: Milestone bench
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          mkdir -p apps/server/dist
+          extra=()
+          if test -f apps/server/dist/t3; then
+            extra+=(--native-bin apps/server/dist/t3)
+          fi
+          archive="$(ls apps/server/dist/t3-native-*-system-node*.tar.gz 2>/dev/null | head -n 1 || true)"
+          if test -n "$archive"; then
+            extra+=(--archive "$archive")
+          fi
+          node --experimental-strip-types scripts/metrics/native-lean/milestone.ts --out apps/server/dist "${extra[@]}"
+
+      - name: Upload Linux artifacts
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-scriptc-Linux-${{ github.run_id }}
+          path: |
+            apps/server/dist/t3
+            apps/server/dist/t3-native-*.tar.gz
+            apps/server/dist/t3-native-*.tar.zst
+            apps/server/dist/native-lean-*.json
+            apps/server/dist/native-lean-compare.md
+          if-no-files-found: warn
+
+  macos:
+    name: macOS arm64
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install: "false"
+
+      - name: Install workspace packages needed to compile sqlite FFI
+        run: vp install --no-frozen-lockfile --filter t3 --filter @t3tools/shared --filter @t3tools/contracts
+
+      - name: Install scriptc compiler
+        run: |
+          npm install -g --allow-scripts=scriptc scriptc @scriptc/libnode-darwin-arm64
+          scriptc --version
+          root="$(npm root -g)"
+          if test -d "$root/@scriptc/libnode-darwin-arm64"; then
+            echo "SCRIPTC_LIBNODE=$root/@scriptc/libnode-darwin-arm64" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build darwin-arm64 binary
+        run: |
+          mkdir -p apps/server/dist
+          ffi="apps/server/node_modules/@cutils/sqlite/ffi.json"
+          extra=()
+          if test -f "$ffi"; then
+            extra+=(--npm-static @cutils/sqlite --ffi "$ffi")
+          fi
+          scriptc build apps/server/src/binScriptc.ts \
+            --optimization release \
+            "${extra[@]}" \
+            -o apps/server/dist/t3
+          test -f apps/server/dist/t3
+          file apps/server/dist/t3
+          codesign --sign - --force apps/server/dist/t3
+          T3_PACKAGE_NODE_RUNTIME=0 T3_PACKAGE_FALLBACK=0 T3_PACKAGE_CLIENT=0 \
+            node --experimental-strip-types apps/server/scripts/package-scriptc.ts
+          ls -lh apps/server/dist/t3 apps/server/dist/t3-native-*.tar.gz
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-scriptc-macOS-${{ github.run_id }}
+          path: |
+            apps/server/dist/t3
+            apps/server/dist/t3-native-*.tar.gz
+            apps/server/dist/t3-native-*.tar.zst
+          if-no-files-found: error
+
+  publish:
+    name: GitHub prerelease
+    needs: [linux]
+    if: >-
+      always() && !cancelled() && needs.linux.result == 'success' &&
+      github.event_name != 'pull_request' &&
+      (github.event_name != 'workflow_dispatch' || inputs.publish)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-scriptc-Linux-${{ github.run_id }}
+          path: dist
+
+      - name: Stage release files
+        run: |
+          mkdir -p release
+          chmod +x apps/server/scripts/install-macos-native.sh
+          cp apps/server/scripts/install-macos-native.sh release/install-macos-native.sh
+          if test -f dist/t3; then
+            mv dist/t3 release/t3-linux-x64
+          fi
+          shopt -s nullglob
+          for file in dist/t3-native-*.tar.gz dist/t3-native-*.tar.zst dist/native-lean-*.json dist/native-lean-compare.md; do
+            cp "$file" release/
+          done
+          ls -lh release
+
+      - name: Publish prerelease
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          tag_name: native-ci-${{ github.run_id }}
+          target_commitish: ${{ github.sha }}
+          name: Native scriptc ${{ github.run_id }}
+          prerelease: true
+          make_latest: false
+          fail_on_unmatched_files: false
+          files: |
+            release/*
+          body: |
+            Native scriptc CLI. Linux binary is `t3-linux-x64` (ELF). It will not run on macOS.
+
+            **macOS (Apple silicon webapp from the t3 CLI)**
+
+            GitHub-hosted macOS runners on this fork are often unavailable. When the macOS job
+            succeeds, `t3-native-darwin-arm64-*.tar.gz` is attached to this release. Otherwise
+            build on the Mac:
+
+            ```sh
+            chmod +x install-macos-native.sh
+            ./install-macos-native.sh
+            ~/.local/opt/t3-native/t3 serve
+            ```
+
+            That install uses `~/.t3` (same home as official t3). Stop the official service first.
+            Pair at the printed `pairingUrl`. The web client downloads from the `scriptc-native`
+            release on first serve.
+
+            Fallback uses the newest `t3` already installed under `~/.t3/runtime/versions/`.
+            Do not install a newer CLI just for fallback: that migrates sqlite.
+
+            After downloading a macOS binary: `xattr -cr .`
+
+            Commit: `${{ github.sha }}`
+
+  macos-upload:
+    name: Attach macOS assets
+    needs: [macos, publish]
+    if: >-
+      always() && !cancelled() && needs.publish.result == 'success' &&
+      needs.macos.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-scriptc-macOS-${{ github.run_id }}
+          path: dist
+
+      - name: Rename darwin binary
+        run: |
+          if test -f dist/t3; then
+            mv dist/t3 dist/t3-darwin-arm64
+          fi
+          ls -lh dist
+
+      - name: Upload to prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          files=(dist/t3-darwin-arm64 dist/t3-native-darwin-*.tar.gz dist/t3-native-darwin-*.tar.zst)
+          gh release upload "native-ci-${{ github.run_id }}" "${files[@]}" --clobber --repo "${{ github.repository }}"

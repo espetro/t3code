@@ -87,8 +87,10 @@ export const ensureAuthSchema = (baseDir: string) => {
 
 const iso = (ms: number): string => new Date(ms).toISOString();
 
-const b64urlEncode = (input: string | Uint8Array): string =>
-  Buffer.from(input).toString("base64url");
+const b64urlEncode = (input: string | Uint8Array): string => {
+  if (typeof input === "string") return Buffer.from(input).toString("base64url");
+  return Buffer.from(input).toString("base64url");
+};
 
 const signingKeyPath = (baseDir: string) =>
   NodePath.join(baseDir, "userdata", "secrets", "server-signing-key.bin");
@@ -496,6 +498,129 @@ export const revokePairingLink = (baseDir: string, id: string): boolean => {
     );
     const row = db.getOrNull("SELECT revoked_at FROM auth_pairing_links WHERE id = ?", [id]);
     return typeof row === "object" && row !== null && Reflect.get(row, "revoked_at") !== null;
+  } finally {
+    db.close();
+  }
+};
+
+export interface NativeConnectDevice {
+  readonly proofKeyThumbprint: string;
+  readonly verificationCode: string;
+  readonly client: Record<string, unknown> | null;
+  readonly approvedAt: string;
+}
+
+const verificationCodeFromThumbprint = (thumbprint: string): string =>
+  thumbprint.replace(/[^a-zA-Z0-9]/g, "").slice(0, 6).toUpperCase().padEnd(6, "0");
+
+export const requestConnectDevice = (
+  baseDir: string,
+  pairingLinkId: string,
+  proofKeyThumbprint: string,
+  client: Record<string, unknown> | null = null,
+): boolean => {
+  ensureAuthSchema(baseDir);
+  const db = openDb(sqlitePath(baseDir));
+  try {
+    db.run(
+      `UPDATE auth_pairing_links
+         SET proof_key_thumbprint = ?, requires_connect_approval = 1, requested_client_json = ?
+       WHERE id = ? AND consumed_at IS NULL AND revoked_at IS NULL`,
+      [proofKeyThumbprint, client === null ? null : JSON.stringify(client), pairingLinkId],
+    );
+    const row = db.getOrNull(
+      "SELECT proof_key_thumbprint FROM auth_pairing_links WHERE id = ?",
+      [pairingLinkId],
+    );
+    return (
+      typeof row === "object" &&
+      row !== null &&
+      Reflect.get(row, "proof_key_thumbprint") === proofKeyThumbprint
+    );
+  } finally {
+    db.close();
+  }
+};
+
+export const approveConnectDevice = (baseDir: string, pairingLinkId: string): boolean => {
+  ensureAuthSchema(baseDir);
+  const db = openDb(sqlitePath(baseDir));
+  try {
+    const row = db.getOrNull(
+      `SELECT proof_key_thumbprint, requested_client_json
+         FROM auth_pairing_links
+        WHERE id = ? AND revoked_at IS NULL AND requires_connect_approval = 1`,
+      [pairingLinkId],
+    );
+    if (typeof row !== "object" || row === null) return false;
+    const thumbprint = Reflect.get(row, "proof_key_thumbprint");
+    if (typeof thumbprint !== "string" || thumbprint.length === 0) return false;
+    const clientJson = Reflect.get(row, "requested_client_json");
+    const approvedAt = iso(Date.now());
+    db.run(
+      `INSERT INTO auth_connect_devices (proof_key_thumbprint, client_json, approved_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(proof_key_thumbprint) DO UPDATE SET
+         client_json = COALESCE(excluded.client_json, auth_connect_devices.client_json),
+         approved_at = excluded.approved_at`,
+      [thumbprint, typeof clientJson === "string" ? clientJson : null, approvedAt],
+    );
+    db.run(
+      "UPDATE auth_pairing_links SET requires_connect_approval = 0 WHERE id = ?",
+      [pairingLinkId],
+    );
+    return true;
+  } finally {
+    db.close();
+  }
+};
+
+export const revokeConnectDevice = (baseDir: string, proofKeyThumbprint: string): boolean => {
+  ensureAuthSchema(baseDir);
+  const db = openDb(sqlitePath(baseDir));
+  try {
+    const before = db.getOrNull(
+      "SELECT proof_key_thumbprint FROM auth_connect_devices WHERE proof_key_thumbprint = ?",
+      [proofKeyThumbprint],
+    );
+    db.run("DELETE FROM auth_connect_devices WHERE proof_key_thumbprint = ?", [proofKeyThumbprint]);
+    return typeof before === "object" && before !== null;
+  } finally {
+    db.close();
+  }
+};
+
+export const listConnectDevices = (baseDir: string): Array<NativeConnectDevice> => {
+  ensureAuthSchema(baseDir);
+  const db = openDb(sqlitePath(baseDir));
+  try {
+    const rows = db.all(
+      "SELECT proof_key_thumbprint, client_json, approved_at FROM auth_connect_devices ORDER BY approved_at",
+      [],
+    );
+    const devices: Array<NativeConnectDevice> = [];
+    for (const row of rows) {
+      if (typeof row !== "object" || row === null) continue;
+      const thumbprint = String(Reflect.get(row, "proof_key_thumbprint") ?? "");
+      if (thumbprint.length === 0) continue;
+      let client: Record<string, unknown> | null = null;
+      const raw = Reflect.get(row, "client_json");
+      if (typeof raw === "string" && raw.length > 0) {
+        try {
+          const parsed: unknown = JSON.parse(raw);
+          if (typeof parsed === "object" && parsed !== null) client = parsed as Record<string, unknown>;
+        } catch {
+          client = null;
+        }
+      }
+      devices.push({
+        proofKeyThumbprint: thumbprint,
+        verificationCode: verificationCodeFromThumbprint(thumbprint),
+        client,
+        approvedAt: String(Reflect.get(row, "approved_at") ?? ""),
+      });
+    }
+    return devices;
   } finally {
     db.close();
   }

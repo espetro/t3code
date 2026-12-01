@@ -1,11 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off -- Native fallback supervisor and loopback proxy helpers.
 import * as NodeChildProcess from "node:child_process";
-import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 
 import { issueAuthSession } from "./authStore.ts";
+import { resolveFallbackInvocation } from "./nativeFallbackResolve.ts";
 
 interface FallbackRunning {
   readonly port: number;
@@ -16,8 +16,96 @@ interface FallbackRunning {
 
 let running: FallbackRunning | undefined;
 let starting: Promise<FallbackRunning> | undefined;
+let shutdownHookInstalled = false;
 
 const text = (chunk: unknown): string => String(chunk);
+
+const HOP_BY_HOP = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "te",
+  "trailers",
+  "transfer-encoding",
+  "upgrade",
+]);
+
+export const copyProxyHeaders = (
+  source: NodeHttp.IncomingHttpHeaders,
+  upstream: NodeHttp.ClientRequest,
+  accessToken: string,
+): void => {
+  for (const [name, value] of Object.entries(source)) {
+    if (HOP_BY_HOP.has(name.toLowerCase())) continue;
+    if (name.toLowerCase() === "host") continue;
+    if (Array.isArray(value)) {
+      upstream.setHeader(name, value);
+    } else if (value !== undefined) {
+      upstream.setHeader(name, value);
+    }
+  }
+  upstream.setHeader("authorization", `Bearer ${accessToken}`);
+  if (upstream.getHeader("x-t3-orchestration-protocol") === undefined) {
+    upstream.setHeader("x-t3-orchestration-protocol", "2");
+  }
+};
+
+export const killProcessTree = (child: NodeChildProcess.ChildProcess): void => {
+  const pid = child.pid;
+  if (pid === undefined) return;
+  const term = () => {
+    try {
+      if (process.platform === "win32") child.kill("SIGTERM");
+      else process.kill(-pid, "SIGTERM");
+    } catch {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Already gone.
+      }
+    }
+  };
+  const kill = () => {
+    try {
+      if (process.platform === "win32") child.kill("SIGKILL");
+      else process.kill(-pid, "SIGKILL");
+    } catch {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    }
+  };
+  term();
+  setTimeout(kill, 2_000).unref();
+};
+
+export const stopFallback = (): void => {
+  const current = running;
+  running = undefined;
+  starting = undefined;
+  if (current === undefined) return;
+  killProcessTree(current.child);
+};
+
+const installShutdownHook = (): void => {
+  if (shutdownHookInstalled) return;
+  shutdownHookInstalled = true;
+  const halt = () => {
+    stopFallback();
+  };
+  process.once("SIGINT", () => {
+    halt();
+    process.exit(130);
+  });
+  process.once("SIGTERM", () => {
+    halt();
+    process.exit(143);
+  });
+  process.once("exit", halt);
+};
 
 function reservePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -34,7 +122,11 @@ function reservePort(): Promise<number> {
   });
 }
 
-function httpStatus(port: number, path: string): Promise<number> {
+function httpExchange(
+  port: number,
+  path: string,
+  headers: NodeHttp.OutgoingHttpHeaders,
+): Promise<{ readonly status: number; readonly body: string }> {
   return new Promise((resolve) => {
     const request = NodeHttp.request(
       {
@@ -42,41 +134,60 @@ function httpStatus(port: number, path: string): Promise<number> {
         port,
         path,
         method: "GET",
-        timeout: 1_000,
+        timeout: 15_000,
+        headers,
       },
       (response) => {
-        response.resume();
-        resolve(response.statusCode ?? 0);
+        const chunks: Array<Buffer> = [];
+        response.on("data", (chunk: Buffer) => chunks.push(chunk));
+        response.once("end", () =>
+          resolve({
+            status: response.statusCode ?? 0,
+            body: Buffer.concat(chunks).toString("utf8"),
+          }),
+        );
       },
     );
-    request.once("error", () => resolve(0));
+    request.once("error", () => resolve({ status: 0, body: "" }));
     request.once("timeout", () => {
       request.destroy();
-      resolve(0);
+      resolve({ status: 0, body: "" });
     });
     request.end();
   });
 }
 
-async function waitForFallback(port: number, child: NodeChildProcess.ChildProcess): Promise<void> {
-  const deadline = Date.now() + 60_000;
+async function waitForFallback(
+  port: number,
+  child: NodeChildProcess.ChildProcess,
+  accessToken: string,
+): Promise<void> {
+  const deadline = Date.now() + 120_000;
+  const withProtocol = {
+    authorization: `Bearer ${accessToken}`,
+    "x-t3-orchestration-protocol": "2",
+  };
+  let lastStatus = 0;
   while (Date.now() < deadline) {
     if (child.exitCode !== null) {
       throw new Error(`Fallback server exited with code ${String(child.exitCode)}.`);
     }
-    const status = await httpStatus(port, "/pair");
-    if (status > 0 && status < 500) return;
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    const current = await httpExchange(port, "/api/orchestration/shell", withProtocol);
+    lastStatus = current.status;
+    if (current.status === 200) return;
+    await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  throw new Error("Fallback server did not start within 60 seconds.");
+  throw new Error(
+    `Fallback server did not become ready within 120 seconds (last /api/orchestration/shell status ${String(lastStatus)}).`,
+  );
 }
 
-const fallbackBin = (): string => {
-  if (process.env.T3_NATIVE_FALLBACK_BIN !== undefined) return process.env.T3_NATIVE_FALLBACK_BIN;
-  return NodePath.join(NodePath.dirname(process.execPath), "bin.mjs");
-};
-
-const fallbackNode = (): string => process.env.T3_NATIVE_FALLBACK_NODE ?? "node";
+const fallbackInvocation = (baseDir: string) =>
+  resolveFallbackInvocation({
+    execPath: process.execPath,
+    baseDir,
+    env: process.env,
+  });
 
 export const fallbackActive = (): boolean => running !== undefined || starting !== undefined;
 
@@ -92,16 +203,21 @@ export async function ensureFallback(options: {
   }
   if (starting !== undefined) return starting;
   starting = (async () => {
-    const accessToken = options.desktopBootstrapToken ?? issueAuthSession(options.baseDir, { ttlMs: 24 * 60 * 60 * 1000 }).token;
+    installShutdownHook();
+    const accessToken =
+      options.desktopBootstrapToken ??
+      issueAuthSession(options.baseDir, { ttlMs: 24 * 60 * 60 * 1000 }).token;
     const port = await reservePort();
-    const bin = fallbackBin();
-    if (!NodeFS.existsSync(bin)) {
-      throw new Error(`Fallback server bundle is missing at ${bin}.`);
+    const invocation = fallbackInvocation(options.baseDir);
+    if (invocation === undefined) {
+      throw new Error(
+        "Fallback server is missing. Place bin.mjs next to the native binary, set T3_NATIVE_FALLBACK_BIN, or install official t3 so ~/.t3/runtime/versions/<version>/t3 exists.",
+      );
     }
     const child = NodeChildProcess.spawn(
-      fallbackNode(),
+      invocation.command,
       [
-        bin,
+        ...invocation.args,
         "serve",
         "--base-dir",
         options.baseDir,
@@ -109,12 +225,15 @@ export async function ensureFallback(options: {
         String(port),
         "--host",
         "127.0.0.1",
+        "--mode",
+        "web",
         "--dev-url",
         `http://127.0.0.1:${String(options.publicPort)}`,
+        "--no-browser",
         ...(options.projectPath === undefined ? [] : [options.projectPath]),
       ],
       {
-        cwd: NodePath.dirname(bin),
+        cwd: NodePath.dirname(invocation.args[0] ?? invocation.command),
         env: {
           ...process.env,
           T3CODE_HOME: options.baseDir,
@@ -122,6 +241,7 @@ export async function ensureFallback(options: {
           OTEL_SDK_DISABLED: "true",
         },
         stdio: ["ignore", "pipe", "pipe"],
+        detached: process.platform !== "win32",
       },
     );
     child.stdout?.on("data", (chunk: Buffer) => {
@@ -134,12 +254,9 @@ export async function ensureFallback(options: {
       port,
       accessToken,
       child,
-      ready: waitForFallback(port, child),
+      ready: waitForFallback(port, child, accessToken),
     };
     running = next;
-    process.once("exit", () => {
-      child.kill("SIGTERM");
-    });
     await next.ready;
     return next;
   })();
@@ -167,19 +284,8 @@ export function proxyHttp(
       upstreamResponse.pipe(response);
     },
   );
-  for (const [name, value] of Object.entries(request.headers)) {
-    if (name.toLowerCase() === "host") continue;
-    if (Array.isArray(value)) {
-      upstream.setHeader(name, value);
-    } else if (value !== undefined) {
-      upstream.setHeader(name, value);
-    }
-  }
+  copyProxyHeaders(request.headers, upstream, fallback.accessToken);
   upstream.setHeader("host", `127.0.0.1:${String(fallback.port)}`);
-  // The native front door is the public authentication boundary. Translate any
-  // accepted native credential into the fallback supervisor's private credential;
-  // browser-session cookies and expiring native access tokens are not shared state.
-  upstream.setHeader("authorization", `Bearer ${fallback.accessToken}`);
   upstream.once("error", () => {
     if (!response.headersSent) {
       response.writeHead(502, { "content-type": "text/plain; charset=utf-8" });
@@ -261,6 +367,13 @@ export async function proxyWebSocketUpgrade(options: {
     lines.push(`Host: 127.0.0.1:${String(fallback.port)}`);
     for (const [name, value] of Object.entries(request.headers)) {
       if (name.toLowerCase() === "host") continue;
+      if (
+        HOP_BY_HOP.has(name.toLowerCase()) &&
+        name.toLowerCase() !== "upgrade" &&
+        name.toLowerCase() !== "connection"
+      ) {
+        continue;
+      }
       if (Array.isArray(value)) {
         for (const item of value) lines.push(`${name}: ${item}`);
       } else if (value !== undefined) {

@@ -35,8 +35,11 @@ it("copies Node sidecar workers next to the native binary", () => {
 it("keeps the native entry graph small and lazy", () => {
   const entry = read("../src/binScriptc.ts");
   expect(entry).toContain("./native/leanServe.ts");
+  expect(entry).toContain("resolveNativeServeBind");
   expect(entry).not.toContain("./cli/server.ts");
   expect(entry).not.toContain("@t3tools/contracts");
+  expect(entry).not.toContain("@t3tools/shared");
+  expect(entry).toContain('".t3"');
 
   const leanServe = read("../src/native/leanServe.ts");
   expect(leanServe).toContain("./fallback.ts");
@@ -57,6 +60,8 @@ it("accepts desktop bootstrap launches without delegating to Node", () => {
 
   const binScriptc = read("../src/binScriptc.ts");
   expect(binScriptc).toContain("runNativePair");
+  expect(binScriptc).toContain("runNativeDoctor");
+  expect(binScriptc).toContain("runNativeThread");
   expect(binScriptc).toContain("renderTerminalQrCode");
   expect(binScriptc).toContain("server-runtime.json");
 
@@ -71,15 +76,23 @@ it("serves native browser bootstrap auth and trusts fallback only behind the fro
   expect(leanServe).toContain("/api/auth/browser-session");
   expect(leanServe).toContain("/oauth/token");
   expect(leanServe).toContain("nativeSessionCookieName");
-  expect(leanServe).toContain("issueNativeAccessToken");
   expect(leanServe).toContain("browser-session-cookie");
   expect(leanServe).toContain("/api/auth/websocket-ticket/rpc");
   expect(leanServe).toContain("/api/auth/websocket-ticket/media");
   expect(leanServe).toContain("nativeAuthorized");
+  expect(leanServe).toContain("allowFallbackHttp");
+  expect(leanServe).toContain("allowFallbackWebSocket");
+  expect(leanServe).toContain("hasNodeOrchestrationProjection");
   expect(leanServe).toContain("/api/orchestration/shell");
+  expect(leanServe).toContain("!hasShellState(runtimeOptions.baseDir)");
+  expect(leanServe).toContain("liveForeignServerPid");
   expect(leanServe).toContain("emptyShellSnapshot");
   expect(leanServe).toContain("hasShellState");
   expect(leanServe).toContain("subscribeServerConfig");
+  expect(leanServe).toContain("closeForFallback");
+  expect(leanServe).toContain("server.getConfig");
+  expect(leanServe).toContain("server.getSettings");
+  expect(leanServe).toContain("server.probe");
   expect(leanServe).toContain("subscribeServerLifecycle");
   expect(leanServe).toContain("subscribeDeviceState");
   expect(leanServe).toContain("subscribeProjectClones");
@@ -94,6 +107,20 @@ it("serves native browser bootstrap auth and trusts fallback only behind the fro
   expect(leanServe).toContain("server.getProviderRuntimeModeLimits");
   expect(leanServe).toContain("orchestration.launchThread");
   expect(leanServe).toContain("orchestration.getThreadProjection");
+  expect(leanServe).toContain("orchestration.searchThread");
+  expect(leanServe).toContain("orchestration.getThreadFamily");
+  expect(leanServe).toContain("orchestration.forceStopThread");
+  expect(leanServe).toContain("orchestration.getWorkflowScript");
+  expect(leanServe).toContain("spawnCodexTurn");
+  expect(leanServe).toContain("thread.fork");
+  expect(leanServe).toContain("attachments.delete");
+  expect(leanServe).toContain("orchestration.getTurnDiff");
+  expect(leanServe).toContain("orchestration.getOlderSettledThreads");
+  expect(leanServe).toContain("assets.createUrl");
+  expect(leanServe).toContain("attachments.createUploadUrl");
+  expect(leanServe).toContain("/api/auth/connect-devices/approve");
+  expect(leanServe).toContain("server.updateSettings");
+  expect(leanServe).toContain("readVcsSnapshot");
   expect(leanServe).toContain("orchestration.getArchivedShellSnapshot");
   expect(leanServe).toContain("subscribeDiscoveredLocalServers");
   expect(leanServe).toContain("scheduledTasks.subscribe");
@@ -113,15 +140,17 @@ it("serves native browser bootstrap auth and trusts fallback only behind the fro
   expect(defaultConfig).not.toContain("/home/ubuntu");
   expect(defaultConfig).not.toContain("devin-box");
 
-  const sessionFile = read("../src/native/sessionFile.ts");
-  expect(sessionFile).toContain("expiresAt");
-  expect(sessionFile).toContain("issueNativeAccessToken");
-  expect(sessionFile).toContain("findNativeSession");
+  const authStore = read("../src/native/authStore.ts");
+  expect(authStore).toContain("expiresAt");
+  expect(authStore).toContain("issueAuthSession");
+  expect(authStore).toContain("verifyAuthSessionToken");
 
   const fallback = read("../src/native/fallback.ts");
-  expect(fallback).toContain(
-    'upstream.setHeader("authorization", `Bearer ${fallback.accessToken}`);',
-  );
+  expect(fallback).toContain("copyProxyHeaders");
+  expect(fallback).toContain("x-t3-orchestration-protocol");
+  expect(fallback).toContain("stopFallback");
+  expect(fallback).toContain("/api/orchestration/shell");
+  expect(fallback).toContain("resolveFallbackInvocation");
 });
 
 it("packages native runtime flavors explicitly", () => {
@@ -133,4 +162,18 @@ it("packages native runtime flavors explicitly", () => {
   expect(script).toContain("tar.zst");
   expect(script).toContain("zstdArchiveBytes");
   expect(script).toContain("T3_PACKAGE_ZSTD");
+  expect(script).toContain('process.env.T3_PACKAGE_NODE_RUNTIME === "1"');
+  expect(script).toContain("includeFallbackBundle");
+  expect(script).toContain('if (includeFallbackBundle || includeNodeRuntime) required.push("bin.mjs")');
+  expect(script).toContain("$HOME/.t3");
+  expect(script).not.toContain("$HOME/.t3-native");
+});
+
+it("ships a macOS installer that uses the official ~/.t3 home", () => {
+  const installer = read("./install-macos-native.sh");
+  expect(installer).toContain("Darwin");
+  expect(installer).toContain("arm64");
+  expect(installer).toContain("@scriptc/libnode-darwin-arm64");
+  expect(installer).toContain("same home as official t3");
+  expect(installer).not.toContain("~/.t3-native by default");
 });

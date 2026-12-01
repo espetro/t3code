@@ -34,6 +34,7 @@
     "report:server": "node scripts/metrics/server/server-metrics.ts",
     "report:client": "node scripts/metrics/web/client-metrics.ts",
     "report:native-server": "node scripts/metrics/native-server/native-server-metrics.ts",
+    "report:native-lean": "node scripts/metrics/native-lean/milestone.ts",
     "lint": "vp lint --report-unused-disable-directives",
     "i18n:untranslated": "node scripts/i18n-untranslated.ts",
     "knip": "knip --preprocessor ./scripts/knip-schemas.ts",

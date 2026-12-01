@@ -8,9 +8,10 @@ import * as NodeURL from "node:url";
 const serverDir = NodePath.resolve(NodeURL.fileURLToPath(new URL("..", import.meta.url)));
 const distDir = NodePath.join(serverDir, "dist");
 const platform = `${process.platform}-${process.arch}`;
-const includeNodeRuntime = process.env.T3_PACKAGE_NODE_RUNTIME !== "0";
+const includeNodeRuntime = process.env.T3_PACKAGE_NODE_RUNTIME === "1";
+const includeFallbackBundle = process.env.T3_PACKAGE_FALLBACK !== "0";
 const includeClient = process.env.T3_PACKAGE_CLIENT !== "0";
-const runtimeFlavor = `${includeNodeRuntime ? "standalone" : "system-node"}${includeClient ? "" : "-core"}`;
+const runtimeFlavor = `${includeNodeRuntime ? "standalone" : "system-node"}${includeClient || includeFallbackBundle ? "" : "-core"}`;
 const packageDir = NodePath.join(distDir, `t3-native-${platform}-${runtimeFlavor}`);
 const archive = NodePath.join(distDir, `t3-native-${platform}-${runtimeFlavor}.tar.gz`);
 const zstdArchive = NodePath.join(distDir, `t3-native-${platform}-${runtimeFlavor}.tar.zst`);
@@ -42,9 +43,11 @@ const bytesIn = (directory: string): number => {
 };
 
 const main = () => {
-  for (const required of ["t3", "bin.mjs", ...(includeClient ? ["client/index.html"] : [])]) {
-    if (!NodeFS.existsSync(NodePath.join(distDir, required))) {
-      throw new Error(`Missing ${required}; run node scripts/build-scriptc.ts first.`);
+  const required = ["t3", ...(includeClient ? ["client/index.html"] : [])];
+  if (includeFallbackBundle || includeNodeRuntime) required.push("bin.mjs");
+  for (const name of required) {
+    if (!NodeFS.existsSync(NodePath.join(distDir, name))) {
+      throw new Error(`Missing ${name}; run node scripts/build-scriptc.ts first.`);
     }
   }
   NodeFS.rmSync(packageDir, { recursive: true, force: true });
@@ -69,7 +72,33 @@ const main = () => {
 
   const launcher = `#!/bin/sh\nset -eu\nDIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n${
     includeNodeRuntime ? 'export T3_NATIVE_FALLBACK_NODE="$DIR/node"\n' : ""
-  }exec "$DIR/t3-native" "$@"\n`;
+  }export T3CODE_HOME="\${T3CODE_HOME:-\$HOME/.t3}"\nexec "$DIR/t3-native" "$@"\n`;
+  NodeFS.writeFileSync(
+    NodePath.join(packageDir, "README.md"),
+    [
+      "# T3 Code native (scriptc)",
+      "",
+      "Front door is the native `t3` binary. The web UI is downloaded on first serve",
+      "(or use a `client/` folder beside this binary).",
+      "",
+      "`./t3 serve` uses `~/.t3`, the same home as official `t3`, so existing config,",
+      "sessions, and threads load without a migrate. Stop the official `t3` service first",
+      "so two servers do not share the database.",
+      "",
+      "Unused islands fall back to the newest official `t3` already installed under",
+      "`~/.t3/runtime/versions/` (for example 0.1.10). Do not install a newer `t3` just",
+      "to satisfy fallback: that migrates sqlite and cannot be undone.",
+      "",
+      "On macOS, clear Gatekeeper quarantine after download:",
+      "`xattr -cr .` then `codesign --sign - --force ./t3-native` if needed.",
+      "",
+      "```sh",
+      "chmod +x t3 t3-native",
+      "./t3 serve",
+      "```",
+      "",
+    ].join("\n"),
+  );
   NodeFS.writeFileSync(NodePath.join(packageDir, "t3"), launcher, { mode: 0o755 });
   NodeFS.chmodSync(NodePath.join(packageDir, "t3"), 0o755);
   NodeFS.chmodSync(NodePath.join(packageDir, "t3-native"), 0o755);
@@ -101,7 +130,7 @@ const main = () => {
   const unpackedBytes = bytesIn(packageDir);
   const archiveBytes = NodeFS.statSync(archive).size;
   process.stdout.write(
-    `${JSON.stringify({ packageDir, archive, unpackedBytes, archiveBytes, zstdArchive, zstdArchiveBytes, includeNodeRuntime }, null, 2)}\n`,
+    `${JSON.stringify({ packageDir, archive, unpackedBytes, archiveBytes, zstdArchive, zstdArchiveBytes, includeNodeRuntime, includeFallbackBundle }, null, 2)}\n`,
   );
 };
 

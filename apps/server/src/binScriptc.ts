@@ -2,9 +2,10 @@
 // Native scriptc entry. Keep this graph small: the compatibility server is lazy.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 
-import { QrCode } from "@t3tools/shared/qrCode";
+import { QrCode } from "../../../packages/shared/src/qrCode.ts";
 
 import {
   createPairingLink,
@@ -14,7 +15,14 @@ import {
   revokeAuthSession,
   revokePairingLink,
 } from "./native/authStore.ts";
+import { gitExec } from "./native/nativeGit.ts";
 import { runLeanServe } from "./native/leanServe.ts";
+import { resolveFallbackInvocation } from "./native/nativeFallbackResolve.ts";
+import {
+  canRunServeNatively,
+  NATIVE_SERVE_VALUE_FLAGS,
+  resolveNativeServeBind,
+} from "./native/nativeServeBind.ts";
 
 interface DesktopBootstrap {
   readonly mode: "desktop";
@@ -80,7 +88,7 @@ const valueAfter = (args: ReadonlyArray<string>, name: string): string | undefin
 };
 
 const positionalArgs = (args: ReadonlyArray<string>): ReadonlyArray<string> => {
-  const flagsWithValues = new Set(["--base-dir", "--host", "--port"]);
+  const flagsWithValues = new Set<string>(NATIVE_SERVE_VALUE_FLAGS);
   const positional: Array<string> = [];
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
@@ -94,38 +102,43 @@ const positionalArgs = (args: ReadonlyArray<string>): ReadonlyArray<string> => {
   return positional;
 };
 
-const serveFlags = (args: ReadonlyArray<string>): ServeFlags => ({
-  baseDir:
-    valueAfter(args, "--base-dir") ??
-    (process.env.T3CODE_HOME === undefined || process.env.T3CODE_HOME.length === 0
-      ? process.cwd()
-      : process.env.T3CODE_HOME),
-  host: valueAfter(args, "--host") ?? "127.0.0.1",
-  port: Number(valueAfter(args, "--port") ?? "13773"),
-  ...(positionalArgs(args)[0] === undefined ? {} : { projectPath: positionalArgs(args)[0] }),
-});
-
-const NATIVE_SERVE_FLAGS = new Set(["--base-dir", "--host", "--port"]);
-
-const canRunNatively = (args: ReadonlyArray<string>): boolean => {
-  for (const arg of args) {
-    if (!arg.startsWith("-")) continue;
-    if (!NATIVE_SERVE_FLAGS.has(arg)) return false;
-  }
-  return true;
+const serveFlags = (args: ReadonlyArray<string>): ServeFlags => {
+  const bind = resolveNativeServeBind({
+    hostFlag: valueAfter(args, "--host"),
+    portFlag: valueAfter(args, "--port"),
+    lanFlag: args.includes("--lan"),
+  });
+  return {
+    baseDir:
+      valueAfter(args, "--base-dir") ??
+      (process.env.T3CODE_HOME === undefined || process.env.T3CODE_HOME.length === 0
+        ? NodePath.join(NodeOs.homedir(), ".t3")
+        : process.env.T3CODE_HOME),
+    host: bind.host,
+    port: bind.port,
+    ...(positionalArgs(args)[0] === undefined ? {} : { projectPath: positionalArgs(args)[0] }),
+  };
 };
 
 const delegate = (args: ReadonlyArray<string>): Promise<number> =>
   new Promise((resolve, reject) => {
-    const bin = NodePath.join(NodePath.dirname(process.execPath), "bin.mjs");
-    const child = NodeChildProcess.spawn(
-      process.env.T3_NATIVE_FALLBACK_NODE ?? "node",
-      [bin, ...args],
-      {
-        stdio: "inherit",
-        env: process.env,
-      },
-    );
+    const invocation = resolveFallbackInvocation({
+      execPath: process.execPath,
+      baseDir: serveFlags(args).baseDir,
+      env: process.env,
+    });
+    if (invocation === undefined) {
+      reject(
+        new Error(
+          "Compatibility server is missing. Place bin.mjs next to this binary, set T3_NATIVE_FALLBACK_BIN, or install official t3 so ~/.t3/runtime/versions/<version>/t3 exists.",
+        ),
+      );
+      return;
+    }
+    const child = NodeChildProcess.spawn(invocation.command, [...invocation.args, ...args], {
+      stdio: "inherit",
+      env: process.env,
+    });
     child.once("error", reject);
     child.once("exit", (code) => resolve(code ?? 1));
   });
@@ -175,7 +188,119 @@ const runNativePair = (args: ReadonlyArray<string>): number => {
 
 const nativeCliVersion = "0.1.13 (scriptc native)";
 
-const nativeHelpTopics: ReadonlySet<string> = new Set(["serve", "start", "pair", "session-issue"]);
+const readNativeShellFile = (
+  baseDir: string,
+): { readonly projects: Array<Record<string, unknown>>; readonly threads: Array<Record<string, unknown>> } => {
+  const file = NodePath.join(baseDir, "userdata", "native-shell.json");
+  try {
+    const parsed: unknown = JSON.parse(NodeFS.readFileSync(file, "utf8"));
+    if (typeof parsed !== "object" || parsed === null) return { projects: [], threads: [] };
+    const projects = Reflect.get(parsed, "projects");
+    const threads = Reflect.get(parsed, "threads");
+    return {
+      projects: Array.isArray(projects) ? (projects as Array<Record<string, unknown>>) : [],
+      threads: Array.isArray(threads) ? (threads as Array<Record<string, unknown>>) : [],
+    };
+  } catch {
+    return { projects: [], threads: [] };
+  }
+};
+
+const binaryOnPath = (name: string): boolean => {
+  const pathValue = process.env.PATH ?? "";
+  const delimiter = process.platform === "win32" ? ";" : ":";
+  for (const directory of pathValue.split(delimiter)) {
+    if (directory.length === 0) continue;
+    if (NodeFS.existsSync(NodePath.join(directory, name))) return true;
+  }
+  return false;
+};
+
+const runNativeDoctor = (baseDir: string): number => {
+  const sqlite = NodePath.join(baseDir, "userdata", "statev2.sqlite");
+  const shell = NodePath.join(baseDir, "userdata", "native-shell.json");
+  const git = gitExec(process.cwd(), ["--version"]);
+  const lines = [
+    `native: ${nativeCliVersion}`,
+    `home: ${baseDir}`,
+    `sqlite: ${NodeFS.existsSync(sqlite) ? sqlite : "missing"}`,
+    `native-shell: ${NodeFS.existsSync(shell) ? "present" : "empty"}`,
+    `git: ${git.code === 0 ? git.stdout.trim() : "missing"}`,
+    `claude: ${binaryOnPath("claude") ? "on PATH" : "not found"}`,
+    `codex: ${binaryOnPath("codex") ? "on PATH" : "not found"}`,
+  ];
+  process.stdout.write(`${lines.join("\n")}\n`);
+  return git.code === 0 ? 0 : 1;
+};
+
+const runNativeThread = (args: ReadonlyArray<string>): number => {
+  const sub = args[0];
+  const flags = serveFlags(args.slice(1));
+  const shell = readNativeShellFile(flags.baseDir);
+  if (sub === "list") {
+    if (shell.threads.length === 0) {
+      process.stdout.write("No threads.\n");
+      return 0;
+    }
+    for (const row of shell.threads) {
+      const thread =
+        typeof Reflect.get(row, "thread") === "object" && Reflect.get(row, "thread") !== null
+          ? (Reflect.get(row, "thread") as Record<string, unknown>)
+          : row;
+      if (Reflect.get(thread, "deletedAt") != null) continue;
+      process.stdout.write(
+        `${String(Reflect.get(thread, "id") ?? "")}\t${String(Reflect.get(thread, "title") ?? "")}\t${String(Reflect.get(thread, "status") ?? "")}\n`,
+      );
+    }
+    return 0;
+  }
+  if (sub === "show") {
+    const id = args.find((arg, index) => index > 0 && !arg.startsWith("-"));
+    if (id === undefined) {
+      process.stderr.write("Usage: t3 thread show <thread-id>\n");
+      return 1;
+    }
+    const row = shell.threads.find((candidate) => {
+      const thread =
+        typeof Reflect.get(candidate, "thread") === "object" && Reflect.get(candidate, "thread") !== null
+          ? (Reflect.get(candidate, "thread") as Record<string, unknown>)
+          : candidate;
+      return Reflect.get(thread, "id") === id;
+    });
+    if (row === undefined) {
+      process.stderr.write(`Thread ${id} not found.\n`);
+      return 1;
+    }
+    process.stdout.write(`${JSON.stringify(row, null, 2)}\n`);
+    return 0;
+  }
+  process.stderr.write("Usage: t3 thread <list|show> [id]\n");
+  return 1;
+};
+
+const runNativeProjectList = (baseDir: string): number => {
+  const shell = readNativeShellFile(baseDir);
+  if (shell.projects.length === 0) {
+    process.stdout.write("No projects.\n");
+    return 0;
+  }
+  for (const project of shell.projects) {
+    process.stdout.write(
+      `${String(Reflect.get(project, "id") ?? "")}\t${String(Reflect.get(project, "title") ?? "")}\t${String(Reflect.get(project, "workspaceRoot") ?? "")}\n`,
+    );
+  }
+  return 0;
+};
+
+const nativeHelpTopics: ReadonlySet<string> = new Set([
+  "serve",
+  "start",
+  "pair",
+  "session-issue",
+  "doctor",
+  "thread",
+  "project",
+]);
 
 const nativeHelpText = (topic: string | undefined): string => {
   if (topic === "pair") {
@@ -202,6 +327,9 @@ Natively implemented commands:
   serve, start     Run the server in this terminal (default command)
   pair             Pair a browser or device with the running server
   session-issue    Issue a session token
+  doctor           Check git, sqlite, and provider CLIs
+  thread list|show Read threads from native shell state
+  project list     Read projects from native shell state
   version          Print the version
   help             Show this help
 
@@ -501,6 +629,18 @@ const main = async () => {
     process.exitCode = runNativeAuthPairing(args.slice(2));
     return;
   }
+  if (args[0] === "doctor") {
+    process.exitCode = runNativeDoctor(serveFlags(args.slice(1)).baseDir);
+    return;
+  }
+  if (args[0] === "thread") {
+    process.exitCode = runNativeThread(args.slice(1));
+    return;
+  }
+  if (args[0] === "project" && args[1] === "list") {
+    process.exitCode = runNativeProjectList(serveFlags(args.slice(2)).baseDir);
+    return;
+  }
   if (args[0] === "pair") {
     process.exitCode = args.includes("--tailscale")
       ? await delegate(args)
@@ -528,7 +668,7 @@ const main = async () => {
       command !== "serve" &&
       command !== "start" &&
       command.startsWith("--") === false) ||
-    !canRunNatively(commandArgs)
+    !canRunServeNatively(commandArgs)
   ) {
     process.exitCode = await delegate(args);
     return;

@@ -12,6 +12,11 @@ export interface NativeAgentToolEvent {
   readonly detail: string;
 }
 
+export interface NativeAgentCommandChunk {
+  readonly chunk: string;
+  readonly done: boolean;
+}
+
 interface ToolCall {
   readonly id: string;
   readonly name: string;
@@ -34,7 +39,11 @@ const resolveInWorkspace = (workspace: string, input: string): string | undefine
   return resolved;
 };
 
-const runShellCommand = (workspace: string, command: string): Promise<string> =>
+const runShellCommand = (
+  workspace: string,
+  command: string,
+  onChunk?: (event: NativeAgentCommandChunk) => void,
+): Promise<string> =>
   new Promise((resolve) => {
     const child = NodeChildProcess.spawn("sh", ["-c", command], {
       cwd: workspace,
@@ -43,10 +52,14 @@ const runShellCommand = (workspace: string, command: string): Promise<string> =>
     let out = "";
     let err = "";
     child.stdout?.on("data", (chunk: Buffer) => {
-      if (out.length < OUTPUT_CAP * 2) out += chunk.toString("utf8");
+      const text = chunk.toString("utf8");
+      if (out.length < OUTPUT_CAP * 2) out += text;
+      onChunk?.({ chunk: text, done: false });
     });
     child.stderr?.on("data", (chunk: Buffer) => {
-      if (err.length < OUTPUT_CAP) err += chunk.toString("utf8");
+      const text = chunk.toString("utf8");
+      if (err.length < OUTPUT_CAP) err += text;
+      onChunk?.({ chunk: text, done: false });
     });
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
@@ -54,10 +67,12 @@ const runShellCommand = (workspace: string, command: string): Promise<string> =>
     child.on("exit", (code: number | null) => {
       clearTimeout(timer);
       const body = out.length > 0 ? out : err;
+      onChunk?.({ chunk: "", done: true });
       resolve(`exit ${String(code ?? -1)}\n${capOutput(body)}`);
     });
     child.on("error", (error: Error) => {
       clearTimeout(timer);
+      onChunk?.({ chunk: "", done: true });
       resolve(`spawn error: ${error.message}`);
     });
   });
@@ -66,6 +81,7 @@ const executeTool = async (
   workspace: string,
   call: ToolCall,
   onEvent: (event: NativeAgentToolEvent) => void,
+  onCommandChunk?: (event: NativeAgentCommandChunk) => void,
 ): Promise<string> => {
   let args: Record<string, unknown> = {};
   try {
@@ -120,7 +136,7 @@ const executeTool = async (
     const command = stringArg("command");
     if (command.length === 0) return "error: empty command";
     onEvent({ kind: "command", title: command.slice(0, 80), detail: command });
-    return await runShellCommand(workspace, command);
+    return await runShellCommand(workspace, command, onCommandChunk);
   }
   return `error: unknown tool ${call.name}`;
 };
@@ -329,6 +345,7 @@ export const runNativeAgentTurn = async (options: {
   readonly history: ReadonlyArray<{ readonly role: string; readonly content: string }>;
   readonly onText: (text: string) => void;
   readonly onToolEvent: (event: NativeAgentToolEvent) => void;
+  readonly onCommandChunk?: (event: NativeAgentCommandChunk) => void;
 }): Promise<NativeAgentTurnResult> => {
   const config: AgentConfig = { apiKey: options.apiKey, baseUrl: options.baseUrl, model: options.model };
   const messages: Array<Record<string, unknown>> = [
@@ -360,7 +377,12 @@ export const runNativeAgentTurn = async (options: {
     });
     if (result.text.length > 0) finalText = result.text;
     for (const call of result.toolCalls) {
-      const output = await executeTool(options.workspace, call, options.onToolEvent);
+      const output = await executeTool(
+        options.workspace,
+        call,
+        options.onToolEvent,
+        options.onCommandChunk,
+      );
       messages.push({ role: "tool", tool_call_id: call.id, content: output });
     }
   }
