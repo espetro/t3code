@@ -116,7 +116,6 @@ jobs:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     timeout-minutes: 30
-    continue-on-error: true
     permissions:
       contents: write
     steps:
