@@ -85,7 +85,7 @@ Installed native t3 at $DEST/t3
 
 This uses ~/.t3, the same home as official t3. Stop the official service first.
 
-1. npm i -g t3@0.1.13   # optional: islands fall back to that CLI
+1. Keep the official t3 you already have; fallback uses ~/.t3/runtime/versions/*
 2. t3 service stop      # or launchctl unload the t3 LaunchAgent
 3. Serve the webapp:
    $DEST/t3 serve

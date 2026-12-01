@@ -16,10 +16,24 @@ const existingFile = (file: string): string | undefined =>
 const runtimeBinary = (baseDir: string, version: string): string | undefined =>
   existingFile(NodePath.join(baseDir, "runtime", "versions", version, "t3"));
 
+const versionParts = (name: string): ReadonlyArray<number> =>
+  name.split(/[^\d]+/).filter((part) => part.length > 0).map((part) => Number(part));
+
+const compareVersions = (left: string, right: string): number => {
+  const a = versionParts(left);
+  const b = versionParts(right);
+  const n = Math.max(a.length, b.length);
+  for (let index = 0; index < n; index++) {
+    const delta = (a[index] ?? 0) - (b[index] ?? 0);
+    if (delta !== 0) return delta;
+  }
+  return 0;
+};
+
 const newestRuntimeBinary = (baseDir: string): string | undefined => {
   const root = NodePath.join(baseDir, "runtime", "versions");
   if (!NodeFS.existsSync(root)) return undefined;
-  const versions = NodeFS.readdirSync(root).sort((left, right) => right.localeCompare(left));
+  const versions = NodeFS.readdirSync(root).sort(compareVersions).reverse();
   for (const version of versions) {
     const file = runtimeBinary(baseDir, version);
     if (file !== undefined) return file;
@@ -52,10 +66,6 @@ export const resolveFallbackInvocation = (input: {
   const userHome = env.HOME !== undefined && env.HOME.length > 0 ? env.HOME : NodeOs.homedir();
   const defaultOfficial = NodePath.join(userHome, ".t3");
   if (!homes.includes(defaultOfficial)) homes.push(defaultOfficial);
-  for (const home of homes) {
-    const pinned = runtimeBinary(home, "0.1.13");
-    if (pinned !== undefined) return commandFor(pinned);
-  }
   for (const home of homes) {
     const newest = newestRuntimeBinary(home);
     if (newest !== undefined) return commandFor(newest);

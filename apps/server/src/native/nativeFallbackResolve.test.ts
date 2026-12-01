@@ -6,7 +6,7 @@ import { expect, it } from "vite-plus/test";
 
 import { resolveFallbackInvocation } from "./nativeFallbackResolve.ts";
 
-it("prefers a beside bin.mjs, then the official 0.1.13 runtime, over PATH node guesses", () => {
+it("prefers a beside bin.mjs, then the newest installed runtime, over PATH node guesses", () => {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOs.tmpdir(), "native-fallback-"));
   const native = NodePath.join(root, "t3-native");
   NodeFS.writeFileSync(native, "");
@@ -37,7 +37,7 @@ it("uses official ~/.t3 runtime when the native home has no fallback bundle", ()
   const nativeHome = NodePath.join(root, "native-home");
   const officialHome = NodePath.join(root, "official-home");
   NodeFS.mkdirSync(nativeHome);
-  const runtime = NodePath.join(officialHome, "runtime", "versions", "0.1.13");
+  const runtime = NodePath.join(officialHome, "runtime", "versions", "0.1.10");
   NodeFS.mkdirSync(runtime, { recursive: true });
   const official = NodePath.join(runtime, "t3");
   NodeFS.writeFileSync(official, "");
@@ -48,4 +48,17 @@ it("uses official ~/.t3 runtime when the native home has no fallback bundle", ()
       env: { HOME: root, T3_OFFICIAL_HOME: officialHome },
     }),
   ).toEqual({ command: official, args: [] });
+});
+
+it("uses 0.1.10 when that is the installed runtime instead of requiring 0.1.13", () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOs.tmpdir(), "native-fallback-"));
+  const native = NodePath.join(root, "t3-native");
+  NodeFS.writeFileSync(native, "");
+  const runtime = NodePath.join(root, "runtime", "versions", "0.1.10");
+  NodeFS.mkdirSync(runtime, { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(runtime, "t3"), "");
+  expect(resolveFallbackInvocation({ execPath: native, baseDir: root, env: {} })).toEqual({
+    command: NodePath.join(runtime, "t3"),
+    args: [],
+  });
 });

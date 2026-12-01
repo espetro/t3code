@@ -233,8 +233,8 @@ jobs:
             Pair at the printed `pairingUrl`. The web client downloads from the `scriptc-native`
             release on first serve.
 
-            Optional: `npm i -g t3@0.1.13` so unused islands can fall back to the official CLI
-            under `~/.t3/runtime/versions/0.1.13`.
+            Fallback uses the newest `t3` already installed under `~/.t3/runtime/versions/`.
+            Do not install a newer CLI just for fallback: that migrates sqlite.
 
             After downloading a macOS binary: `xattr -cr .`
 

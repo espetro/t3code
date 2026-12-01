@@ -84,6 +84,8 @@ it("serves native browser bootstrap auth and trusts fallback only behind the fro
   expect(leanServe).toContain("allowFallbackWebSocket");
   expect(leanServe).toContain("hasNodeOrchestrationProjection");
   expect(leanServe).toContain("/api/orchestration/shell");
+  expect(leanServe).toContain("!hasShellState(runtimeOptions.baseDir)");
+  expect(leanServe).toContain("liveForeignServerPid");
   expect(leanServe).toContain("emptyShellSnapshot");
   expect(leanServe).toContain("hasShellState");
   expect(leanServe).toContain("subscribeServerConfig");
@@ -144,9 +146,10 @@ it("serves native browser bootstrap auth and trusts fallback only behind the fro
   expect(authStore).toContain("verifyAuthSessionToken");
 
   const fallback = read("../src/native/fallback.ts");
-  expect(fallback).toContain(
-    'upstream.setHeader("authorization", `Bearer ${fallback.accessToken}`);',
-  );
+  expect(fallback).toContain("copyProxyHeaders");
+  expect(fallback).toContain("x-t3-orchestration-protocol");
+  expect(fallback).toContain("stopFallback");
+  expect(fallback).toContain("/api/orchestration/shell");
   expect(fallback).toContain("resolveFallbackInvocation");
 });
 

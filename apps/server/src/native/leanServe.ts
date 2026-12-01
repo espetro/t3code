@@ -509,11 +509,33 @@ const nativeShellStatePath = (baseDir: string) =>
 
 // Existing Node installs keep their projection rows. Native-shell.json must not
 // hide them: if either projection table is occupied, the shell goes to Node.
-const hasShellState = (baseDir: string): boolean =>
-  hasNodeOrchestrationProjection(
+const shellHistoryCache = new Map<string, boolean>();
+
+const hasShellState = (baseDir: string): boolean => {
+  if (shellHistoryCache.get(baseDir) === true) return true;
+  const next = hasNodeOrchestrationProjection(
     countRows(baseDir, "projection_projects"),
     countRows(baseDir, "projection_threads"),
   );
+  if (next) shellHistoryCache.set(baseDir, true);
+  return next;
+};
+
+const liveForeignServerPid = (baseDir: string): number | undefined => {
+  const filename = NodePath.join(baseDir, "userdata", "server-runtime.json");
+  try {
+    const parsed: unknown = JSON.parse(NodeFS.readFileSync(filename, "utf8"));
+    const pid =
+      typeof parsed === "object" && parsed !== null ? Reflect.get(parsed, "pid") : undefined;
+    if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0 || pid === process.pid) {
+      return undefined;
+    }
+    process.kill(pid, 0);
+    return pid;
+  } catch {
+    return undefined;
+  }
+};
 
 const nativeShellJournalPath = (baseDir: string) =>
   NodePath.join(baseDir, "userdata", "native-shell-journal.jsonl");
@@ -3643,7 +3665,11 @@ export const listenLean = (options: {
         return;
       }
     }
-    if (request.method === "GET" && url.pathname.startsWith("/api/orchestration/threads/")) {
+    if (
+      request.method === "GET" &&
+      url.pathname.startsWith("/api/orchestration/threads/") &&
+      !hasShellState(runtimeOptions.baseDir)
+    ) {
       const bearer = bearerToken(
         typeof request.headers.authorization === "string"
           ? request.headers.authorization
@@ -3864,12 +3890,15 @@ export const listenLean = (options: {
       const nativeAuthorized =
         hasNativeTicket(ticket) || hasNativeAccess(runtimeOptions, credential);
       const key = request.headers["sec-websocket-key"];
-      const useFallback = allowFallbackWebSocket({
-        authorized: nativeAuthorized,
-        isFallbackTicket: fallbackTickets.has(ticket),
-        fallbackActive: fallbackActive(),
-        hasNativeTicket: hasNativeTicket(ticket),
-      });
+      const useFallback =
+        nativeAuthorized && hasShellState(runtimeOptions.baseDir)
+          ? true
+          : allowFallbackWebSocket({
+              authorized: nativeAuthorized,
+              isFallbackTicket: fallbackTickets.has(ticket),
+              fallbackActive: fallbackActive(),
+              hasNativeTicket: hasNativeTicket(ticket),
+            });
       if (useFallback) {
         void ensureFallback(runtimeOptions).then(
           (fallback) => proxyWebSocketUpgrade({ request, socket, head, fallback }),
@@ -3913,6 +3942,12 @@ export const runLeanServe = async (options: {
   readonly desktopReadinessSecret?: string;
   readonly desktopTelemetryControlFd?: number;
 }) => {
+  const foreignPid = liveForeignServerPid(options.baseDir);
+  if (foreignPid !== undefined) {
+    throw new Error(
+      `Another T3 Code server is already using ${options.baseDir} (pid ${String(foreignPid)}). Stop it first (\`t3 service stop\`) so the native CLI can open ~/.t3.`,
+    );
+  }
   ensureAuthSchema(options.baseDir);
   const bootstrapLink = createPairingLink(options.baseDir, {
     subject: "administrative-bootstrap",

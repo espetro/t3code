@@ -135,7 +135,7 @@ const delegate = (args: ReadonlyArray<string>): Promise<number> =>
     if (invocation === undefined) {
       reject(
         new Error(
-          "Compatibility server is missing. Place bin.mjs next to this binary, set T3_NATIVE_FALLBACK_BIN, or install official t3 0.1.13.",
+          "Compatibility server is missing. Place bin.mjs next to this binary, set T3_NATIVE_FALLBACK_BIN, or install official t3 so ~/.t3/runtime/versions/<version>/t3 exists.",
         ),
       );
       return;
