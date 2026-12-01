@@ -8,9 +8,10 @@ import * as NodeURL from "node:url";
 const serverDir = NodePath.resolve(NodeURL.fileURLToPath(new URL("..", import.meta.url)));
 const distDir = NodePath.join(serverDir, "dist");
 const platform = `${process.platform}-${process.arch}`;
-const includeNodeRuntime = process.env.T3_PACKAGE_NODE_RUNTIME !== "0";
+const includeNodeRuntime = process.env.T3_PACKAGE_NODE_RUNTIME === "1";
+const includeFallbackBundle = process.env.T3_PACKAGE_FALLBACK !== "0";
 const includeClient = process.env.T3_PACKAGE_CLIENT !== "0";
-const runtimeFlavor = `${includeNodeRuntime ? "standalone" : "system-node"}${includeClient ? "" : "-core"}`;
+const runtimeFlavor = `${includeNodeRuntime ? "standalone" : "system-node"}${includeClient || includeFallbackBundle ? "" : "-core"}`;
 const packageDir = NodePath.join(distDir, `t3-native-${platform}-${runtimeFlavor}`);
 const archive = NodePath.join(distDir, `t3-native-${platform}-${runtimeFlavor}.tar.gz`);
 const zstdArchive = NodePath.join(distDir, `t3-native-${platform}-${runtimeFlavor}.tar.zst`);
@@ -43,7 +44,7 @@ const bytesIn = (directory: string): number => {
 
 const main = () => {
   const required = ["t3", ...(includeClient ? ["client/index.html"] : [])];
-  if (includeNodeRuntime) required.push("bin.mjs");
+  if (includeFallbackBundle || includeNodeRuntime) required.push("bin.mjs");
   for (const name of required) {
     if (!NodeFS.existsSync(NodePath.join(distDir, name))) {
       throw new Error(`Missing ${name}; run node scripts/build-scriptc.ts first.`);
@@ -103,7 +104,7 @@ const main = () => {
   const unpackedBytes = bytesIn(packageDir);
   const archiveBytes = NodeFS.statSync(archive).size;
   process.stdout.write(
-    `${JSON.stringify({ packageDir, archive, unpackedBytes, archiveBytes, zstdArchive, zstdArchiveBytes, includeNodeRuntime }, null, 2)}\n`,
+    `${JSON.stringify({ packageDir, archive, unpackedBytes, archiveBytes, zstdArchive, zstdArchiveBytes, includeNodeRuntime, includeFallbackBundle }, null, 2)}\n`,
   );
 };
 

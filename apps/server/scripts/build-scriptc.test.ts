@@ -83,8 +83,7 @@ it("serves native browser bootstrap auth and trusts fallback only behind the fro
   expect(leanServe).toContain("emptyShellSnapshot");
   expect(leanServe).toContain("hasShellState");
   expect(leanServe).toContain("subscribeServerConfig");
-  expect(leanServe).toContain("isNativeSeamMethod");
-  expect(leanServe).toContain("nativeSeamError");
+  expect(leanServe).toContain("closeForFallback");
   expect(leanServe).toContain("server.getConfig");
   expect(leanServe).toContain("server.getSettings");
   expect(leanServe).toContain("server.probe");
@@ -144,6 +143,8 @@ it("serves native browser bootstrap auth and trusts fallback only behind the fro
   expect(fallback).toContain(
     'upstream.setHeader("authorization", `Bearer ${fallback.accessToken}`);',
   );
+  expect(fallback).toContain('return "node"');
+  expect(fallback).toContain("T3_NATIVE_FALLBACK_NODE");
 });
 
 it("packages native runtime flavors explicitly", () => {
@@ -155,5 +156,7 @@ it("packages native runtime flavors explicitly", () => {
   expect(script).toContain("tar.zst");
   expect(script).toContain("zstdArchiveBytes");
   expect(script).toContain("T3_PACKAGE_ZSTD");
-  expect(script).toContain('if (includeNodeRuntime) required.push("bin.mjs")');
+  expect(script).toContain('process.env.T3_PACKAGE_NODE_RUNTIME === "1"');
+  expect(script).toContain("includeFallbackBundle");
+  expect(script).toContain('if (includeFallbackBundle || includeNodeRuntime) required.push("bin.mjs")');
 });

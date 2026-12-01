@@ -1,5 +1,6 @@
-// Named Node-fallback islands. Everything else stays on the lean native
-// process so a stray RPC cannot spawn bin.mjs (the main size/RSS cost).
+// Named 80% islands. The lean native process handles the load-bearing 20%;
+// these RPCs (and any other unimplemented method) spawn the compatibility
+// server with the system `node` binary — not a bundled libnode.
 const SEAM_PREFIXES = [
   "peerLinks.",
   "mcpApps.",
@@ -20,4 +21,4 @@ export const isNativeSeamMethod = (method: string): boolean =>
 export const isNativeSeamDispatch = (type: string): boolean => SEAM_DISPATCH_TYPES.has(type);
 
 export const nativeSeamError = (name: string): string =>
-  `Native lean server does not run ${name}; this island stays off the Node fallback process.`;
+  `Native lean server does not run ${name}; handing the socket to the system-Node fallback.`;

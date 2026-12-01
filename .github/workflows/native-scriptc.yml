@@ -81,7 +81,8 @@ jobs:
             "${extra[@]}" \
             -o apps/server/dist/t3
           if test -f apps/server/dist/t3; then
-            T3_PACKAGE_NODE_RUNTIME=0 T3_PACKAGE_CLIENT=0 node --experimental-strip-types apps/server/scripts/package-scriptc.ts || true
+            T3_PACKAGE_NODE_RUNTIME=0 T3_PACKAGE_FALLBACK=0 T3_PACKAGE_CLIENT=0 \
+              node --experimental-strip-types apps/server/scripts/package-scriptc.ts || true
           fi
 
       - name: Milestone bench

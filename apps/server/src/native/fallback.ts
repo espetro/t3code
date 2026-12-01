@@ -76,7 +76,11 @@ const fallbackBin = (): string => {
   return NodePath.join(NodePath.dirname(process.execPath), "bin.mjs");
 };
 
-const fallbackNode = (): string => process.env.T3_NATIVE_FALLBACK_NODE ?? "node";
+const fallbackNode = (): string => {
+  const configured = process.env.T3_NATIVE_FALLBACK_NODE;
+  if (configured !== undefined && configured.length > 0) return configured;
+  return "node";
+};
 
 export const fallbackActive = (): boolean => running !== undefined || starting !== undefined;
 
