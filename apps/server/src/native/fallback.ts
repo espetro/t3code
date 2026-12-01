@@ -6,12 +6,18 @@ import * as NodePath from "node:path";
 
 import { issueAuthSession } from "./authStore.ts";
 import { resolveFallbackInvocation } from "./nativeFallbackResolve.ts";
+import {
+  appendRuntimeEvent,
+  clearRuntimeFallback,
+  setRuntimeFallback,
+} from "./nativeRuntimeStatus.ts";
 
 interface FallbackRunning {
   readonly port: number;
   readonly accessToken: string;
   readonly ready: Promise<void>;
   readonly child: NodeChildProcess.ChildProcess;
+  readonly spawnedAt: string;
 }
 
 let running: FallbackRunning | undefined;
@@ -87,6 +93,7 @@ export const stopFallback = (): void => {
   running = undefined;
   starting = undefined;
   if (current === undefined) return;
+  clearRuntimeFallback();
   killProcessTree(current.child);
 };
 
@@ -238,7 +245,6 @@ export async function ensureFallback(options: {
           ...process.env,
           T3CODE_HOME: options.baseDir,
           T3CODE_DEV_AUTH_TOKEN: accessToken,
-          OTEL_SDK_DISABLED: "true",
         },
         stdio: ["ignore", "pipe", "pipe"],
         detached: process.platform !== "win32",
@@ -250,11 +256,44 @@ export async function ensureFallback(options: {
     child.stderr?.on("data", (chunk: Buffer) => {
       process.stderr.write(`[fallback] ${text(chunk)}`);
     });
+    const spawnedAt = new Date().toISOString();
+    const spawnedMs = Date.now();
+    setRuntimeFallback({
+      pid: child.pid,
+      port,
+      ready: false,
+      spawnedAt,
+    });
+    appendRuntimeEvent({
+      event: "fallback_spawn",
+      pid: process.pid,
+      ...(child.pid === undefined ? {} : { fallbackPid: child.pid }),
+      fallbackPort: port,
+    });
     const next: FallbackRunning = {
       port,
       accessToken,
       child,
-      ready: waitForFallback(port, child, accessToken),
+      spawnedAt,
+      ready: waitForFallback(port, child, accessToken).then(() => {
+        const readyWaitMs = Date.now() - spawnedMs;
+        const readyAt = new Date().toISOString();
+        setRuntimeFallback({
+          pid: child.pid,
+          port,
+          ready: true,
+          spawnedAt,
+          readyAt,
+          readyWaitMs,
+        });
+        appendRuntimeEvent({
+          event: "fallback_ready",
+          pid: process.pid,
+          waitMs: readyWaitMs,
+          ...(child.pid === undefined ? {} : { fallbackPid: child.pid }),
+          fallbackPort: port,
+        });
+      }),
     };
     running = next;
     await next.ready;

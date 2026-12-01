@@ -16,6 +16,7 @@ import {
   revokePairingLink,
 } from "./native/authStore.ts";
 import { gitExec } from "./native/nativeGit.ts";
+import { formatDoctorRuntime } from "./native/nativeRuntimeStatus.ts";
 import { runLeanServe } from "./native/leanServe.ts";
 import { resolveFallbackInvocation } from "./native/nativeFallbackResolve.ts";
 import {
@@ -220,6 +221,7 @@ const runNativeDoctor = (baseDir: string): number => {
   const sqlite = NodePath.join(baseDir, "userdata", "statev2.sqlite");
   const shell = NodePath.join(baseDir, "userdata", "native-shell.json");
   const git = gitExec(process.cwd(), ["--version"]);
+  const runtime = formatDoctorRuntime(baseDir);
   const lines = [
     `native: ${nativeCliVersion}`,
     `home: ${baseDir}`,
@@ -228,6 +230,7 @@ const runNativeDoctor = (baseDir: string): number => {
     `git: ${git.code === 0 ? git.stdout.trim() : "missing"}`,
     `claude: ${binaryOnPath("claude") ? "on PATH" : "not found"}`,
     `codex: ${binaryOnPath("codex") ? "on PATH" : "not found"}`,
+    ...(runtime === undefined ? [] : [runtime]),
   ];
   process.stdout.write(`${lines.join("\n")}\n`);
   return git.code === 0 ? 0 : 1;
@@ -327,7 +330,7 @@ Natively implemented commands:
   serve, start     Run the server in this terminal (default command)
   pair             Pair a browser or device with the running server
   session-issue    Issue a session token
-  doctor           Check git, sqlite, and provider CLIs
+  doctor           Check git, sqlite, provider CLIs, and native runtime snapshot
   thread list|show Read threads from native shell state
   project list     Read projects from native shell state
   version          Print the version

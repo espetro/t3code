@@ -47,6 +47,18 @@ vp run dev
 - **Trace tuning:** `T3CODE_TRACE_FILE`, `T3CODE_TRACE_MAX_BYTES`, `T3CODE_TRACE_MAX_FILES`, `T3CODE_TRACE_MIN_LEVEL`, `T3CODE_TRACE_TIMING_ENABLED`.
 - **Instrumentation rules:** Trace operation boundaries via `Effect.fn("Service.operation")` (see [Effect services](../internals/02_effect-services.md)). Put high-cardinality IDs/paths on span attributes, never on metric labels.
 
+## Native `t3 serve` (scriptc)
+
+The compiled front door is not the Effect OTLP stack. Local tooling should use:
+
+- `GET /api/diagnostics/runtime` (JSON) and `GET /metrics` (Prometheus text), both behind the same auth as the shell
+- `<home>/userdata/logs/runtime-status.json` (rewritten every 15s and when fallback starts/stops)
+- `<home>/userdata/logs/runtime-events.ndjson` (`listen`, `fallback_spawn`, `fallback_ready`, `fallback_stop`, with `waitMs` for ready)
+
+`t3 doctor` prints a one-line `runtime:` summary when that file exists.
+
+The Node island used to start with `OTEL_SDK_DISABLED=true`, which hid the 80% of work that still runs there. It now inherits the parent environment, so a local Grafana LGTM / collector pointed at `T3CODE_OTLP_*` sees island traces. Native still returns 204 for browser `/api/observability/v1/{traces,metrics,logs}` until fallback is up; after that it proxies those POSTs to the island.
+
 ## Heap snapshots
 
 On macOS and Linux (not Windows), send `SIGUSR2` to the server PID from `server-runtime.json` (in the server's state dir beside `logs/`) to write `<logsDir>/server-<pid>-<timestamp>.heapsnapshot` for Chrome DevTools Memory tab:

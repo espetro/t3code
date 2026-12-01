@@ -131,6 +131,7 @@ it("serves native browser bootstrap auth and trusts fallback only behind the fro
   expect(leanServe).toContain("thread.archive");
   expect(leanServe).toContain("devReplay");
   expect(leanServe).toContain("/api/observability/v1/traces");
+  expect(leanServe).toContain("/api/diagnostics/runtime");
   expect(leanServe).toContain("/api/orchestration/threads/");
 
   const defaultConfig = read("../src/native/defaultServerConfig.ts");
@@ -151,6 +152,7 @@ it("serves native browser bootstrap auth and trusts fallback only behind the fro
   expect(fallback).toContain("stopFallback");
   expect(fallback).toContain("/api/orchestration/shell");
   expect(fallback).toContain("resolveFallbackInvocation");
+  expect(fallback).not.toContain('OTEL_SDK_DISABLED: "true"');
 });
 
 it("packages native runtime flavors explicitly", () => {

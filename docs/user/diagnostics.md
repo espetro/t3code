@@ -34,3 +34,5 @@ t3 trace summary --since 2h --limit 50
 ```
 
 Pass `--base-dir <path>` (or set `T3CODE_HOME`) for a non-default data directory.
+
+The native (`scriptc`) CLI writes `userdata/logs/runtime-status.json` and `runtime-events.ndjson`. Authenticated `GET /metrics` on that server is Prometheus text (RSS, fallback up, fallback ready-wait). `t3 doctor` prints the last snapshot. Island traces still go through `t3 trace summary` once the compatibility server is running; native does not replace that file.
