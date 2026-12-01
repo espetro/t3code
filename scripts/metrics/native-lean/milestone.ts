@@ -214,7 +214,24 @@ const main = async () => {
 
   const nativeBytes = fileBytes(nativePath);
   if (nativeBytes === undefined) {
-    process.stdout.write("scriptc binary missing; recorded Node lean baseline only.\n");
+    const compareOut = NodePath.join(outDir, "native-lean-compare.md");
+    NodeFS.writeFileSync(
+      compareOut,
+      [
+        "| metric | node-lean | scriptc-lean | change | |",
+        "| :-- | --: | --: | --: | :-- |",
+        `| versionMs | ${nodeSample.versionMs.toFixed(1)} | – | n/a | |`,
+        `| doctorMs | ${nodeSample.doctorMs.toFixed(1)} | – | n/a | |`,
+        `| listenMs | ${nodeSample.listenMs.toFixed(1)} | – | n/a | |`,
+        `| throughputRps | ${nodeSample.throughputRps.toFixed(1)} | – | n/a | |`,
+        `| rssKb | ${nodeSample.rssKb.toFixed(1)} | – | n/a | |`,
+        `| artifactBytes | ${nodeSample.artifactBytes.toFixed(1)} | – | n/a | |`,
+        "",
+        "scriptc binary missing; recorded Node lean baseline only.",
+        "",
+      ].join("\n"),
+    );
+    process.stdout.write(`${compareOut}\nscriptc binary missing; recorded Node lean baseline only.\n`);
     return;
   }
   const nativeSample = await measureEntry({

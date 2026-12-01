@@ -43,7 +43,7 @@ import { spawnClaudeTurn } from "./nativeClaudeProvider.ts";
 import { spawnCodexTurn } from "./nativeCodexProvider.ts";
 import { indexNativeMessage, searchNativeMessages } from "./nativeSearch.ts";
 import { scanNativeMessages } from "./nativeSearchScan.ts";
-import { isNativeSeamDispatch, isNativeSeamMethod } from "./nativeSeams.ts";
+import { isNativeSeamDispatch, isNativeSeamMethod, nativeSeamError } from "./nativeSeams.ts";
 import { nativeFamilyThreads, nativeForkedThread } from "./nativeThreadFamily.ts";
 import { readNativeWorkflowScript } from "./nativeWorkflowScript.ts";
 
@@ -2225,7 +2225,7 @@ const handleDispatch = (
     payload.type !== "thread.fork"
   ) {
     if (isNativeSeamDispatch(String(payload.type ?? ""))) {
-      closeForFallback(socket, options, ticket);
+      sendFailure(socket, requestId, nativeSeamError(String(payload.type)));
       return;
     }
     sendFailure(socket, requestId, `Native server does not implement ${String(payload.type)}.`);
@@ -3345,7 +3345,7 @@ const handleRpcMessage = (
     return;
   }
   if (isNativeSeamMethod(method)) {
-    closeForFallback(socket, options, ticket);
+    sendFailure(socket, requestId, nativeSeamError(method));
     return;
   }
   sendFailure(socket, requestId, `Native server does not implement ${method}.`);

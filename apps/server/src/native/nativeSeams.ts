@@ -18,3 +18,6 @@ export const isNativeSeamMethod = (method: string): boolean =>
   SEAM_PREFIXES.some((prefix) => method === prefix || method.startsWith(prefix));
 
 export const isNativeSeamDispatch = (type: string): boolean => SEAM_DISPATCH_TYPES.has(type);
+
+export const nativeSeamError = (name: string): string =>
+  `Native lean server does not run ${name}; this island stays off the Node fallback process.`;
