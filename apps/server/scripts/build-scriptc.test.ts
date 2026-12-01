@@ -97,6 +97,12 @@ it("serves native browser bootstrap auth and trusts fallback only behind the fro
   expect(leanServe).toContain("orchestration.launchThread");
   expect(leanServe).toContain("orchestration.getThreadProjection");
   expect(leanServe).toContain("orchestration.searchThread");
+  expect(leanServe).toContain("orchestration.getThreadFamily");
+  expect(leanServe).toContain("orchestration.forceStopThread");
+  expect(leanServe).toContain("orchestration.getWorkflowScript");
+  expect(leanServe).toContain("spawnCodexTurn");
+  expect(leanServe).toContain("thread.fork");
+  expect(leanServe).toContain("attachments.delete");
   expect(leanServe).toContain("orchestration.getTurnDiff");
   expect(leanServe).toContain("orchestration.getOlderSettledThreads");
   expect(leanServe).toContain("assets.createUrl");

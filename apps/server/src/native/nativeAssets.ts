@@ -126,6 +126,18 @@ export const createUploadUrl = (
   };
 };
 
+export const deleteAttachment = (baseDir: string, attachmentId: string): void => {
+  if (attachmentId.length === 0 || attachmentId.includes("/") || attachmentId.includes("\\")) return;
+  const dir = attachmentsDir(baseDir);
+  for (const suffix of [".bin", ".json"]) {
+    try {
+      NodeFS.unlinkSync(NodePath.join(dir, `${attachmentId}${suffix}`));
+    } catch {
+      // Missing is success: delete is idempotent.
+    }
+  }
+};
+
 export const storeUpload = (
   baseDir: string,
   token: string,

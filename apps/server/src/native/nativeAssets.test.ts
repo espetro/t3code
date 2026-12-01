@@ -7,6 +7,7 @@ import { expect, it } from "vite-plus/test";
 import {
   createAssetUrl,
   createUploadUrl,
+  deleteAttachment,
   resolveAssetFile,
   sandboxResolve,
   storeUpload,
@@ -45,6 +46,10 @@ it("stores an upload behind a signed URL and serves it back", () => {
   const resolved = resolveAssetFile(baseDir, decodeURIComponent(assetToken));
   expect(resolved?.mimeType).toBe("text/plain");
   expect(NodeFS.readFileSync(resolved?.path ?? "", "utf8")).toBe("hello");
+  deleteAttachment(baseDir, stored.attachmentId);
+  expect(
+    NodeFS.existsSync(NodePath.join(baseDir, "userdata", "attachments", `${stored.attachmentId}.bin`)),
+  ).toBe(false);
   NodeFS.rmSync(baseDir, { recursive: true, force: true });
 });
 

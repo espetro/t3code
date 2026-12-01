@@ -26,6 +26,7 @@ import {
 import {
   createAssetUrl,
   createUploadUrl,
+  deleteAttachment,
   mimeFromPath,
   resolveAssetFile,
   storeUpload,
@@ -39,6 +40,11 @@ import {
 import { gitDiff, readVcsSnapshot } from "./nativeGit.ts";
 import { runNativeAgentTurn } from "./nativeAgent.ts";
 import { spawnClaudeTurn } from "./nativeClaudeProvider.ts";
+import { spawnCodexTurn } from "./nativeCodexProvider.ts";
+import { indexNativeMessage, searchNativeMessages } from "./nativeSearch.ts";
+import { scanNativeMessages } from "./nativeSearchScan.ts";
+import { nativeFamilyThreads, nativeForkedThread } from "./nativeThreadFamily.ts";
+import { readNativeWorkflowScript } from "./nativeWorkflowScript.ts";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const SUBSCRIBE_THREAD = "orchestration.subscribeThread";
@@ -949,6 +955,28 @@ const appendNativeThreadEvents = (
   } catch {
     // Dual-write is best-effort: native-shell.json remains the live store.
   }
+  for (const row of written) {
+    if (String(Reflect.get(row.event, "type")) !== "message.updated") continue;
+    const payload = Reflect.get(row.event, "payload");
+    if (typeof payload !== "object" || payload === null) continue;
+    const text = Reflect.get(payload, "text");
+    const messageId = Reflect.get(payload, "id");
+    if (typeof text !== "string" || typeof messageId !== "string") continue;
+    try {
+      indexNativeMessage(baseDir, {
+        threadId: String(Reflect.get(record.thread, "id") ?? ""),
+        messageId,
+        projectId: String(Reflect.get(record.thread, "projectId") ?? ""),
+        source: Reflect.get(payload, "role") === "assistant" ? "assistant" : "user",
+        createdAt: typeof Reflect.get(payload, "createdAt") === "string"
+          ? String(Reflect.get(payload, "createdAt"))
+          : null,
+        text,
+      });
+    } catch {
+      // FTS is best-effort; scanNativeMessages still covers the in-memory store.
+    }
+  }
   publishNativeThreadEvents(String(Reflect.get(record.thread, "id")), written);
   return sequence;
 };
@@ -1361,7 +1389,10 @@ const nativeServerConfig = (options: NativeRuntimeOptions): Record<string, unkno
   return config;
 };
 
-const nativeDeviceState = () => ({
+const nativeDeviceState = () => {
+  const androidSdk = process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT;
+  const androidAvailable = androidSdk !== undefined && androidSdk.length > 0;
+  return {
   supportsHostRetry: true,
   supportsToolUpdate: true,
   supportsToolInspection: true,
@@ -1382,14 +1413,18 @@ const nativeDeviceState = () => ({
       platforms: [
         {
           platform: "ios",
-          available: false,
-          reason: "iOS Simulators need macOS with Xcode.",
+          available: process.platform === "darwin",
+          reason:
+            process.platform === "darwin"
+              ? null
+              : "iOS Simulators need macOS with Xcode.",
         },
         {
           platform: "android",
-          available: false,
-          reason:
-            "Android SDK was not found. Install it with Android Studio or set ANDROID_HOME to your SDK directory.",
+          available: androidAvailable,
+          reason: androidAvailable
+            ? null
+            : "Android SDK was not found. Install it with Android Studio or set ANDROID_HOME to your SDK directory.",
         },
       ],
       tools: {
@@ -1403,12 +1438,8 @@ const nativeDeviceState = () => ({
   ],
   easHosts: [],
   simlockHosts: [],
-});
-
-const canUseNativeDeviceState = (): boolean =>
-  process.platform === "linux" &&
-  (process.env.ANDROID_HOME === undefined || process.env.ANDROID_HOME.length === 0) &&
-  (process.env.ANDROID_SDK_ROOT === undefined || process.env.ANDROID_SDK_ROOT.length === 0);
+};
+};
 
 const nativeLifecycleEvents = (options: NativeRuntimeOptions): Array<Record<string, unknown>> => {
   const config = nativeServerConfig(options);
@@ -1873,7 +1904,8 @@ const completeNativeAssistantTurn = async (
   NodeFS.mkdirSync(workspace, { recursive: true });
   const providerInstance = String(Reflect.get(thread, "providerInstanceId") ?? "devReplay");
   const useClaude = providerInstance === "claude" && binaryOnPath("claude");
-  const useAgent = !useClaude && aiConfig !== undefined && providerInstance !== "devReplay";
+  const useCodex = providerInstance === "codex" && binaryOnPath("codex");
+  const useAgent = !useClaude && !useCodex && aiConfig !== undefined && providerInstance !== "devReplay";
   const claudeModel = (() => {
     const selection = Reflect.get(thread, "modelSelection");
     const model =
@@ -1926,6 +1958,55 @@ const completeNativeAssistantTurn = async (
         }
         return { text: claudeResult.text, error: claudeResult.error };
       })()
+    : useCodex
+      ? await (async () => {
+          const priorSession = Reflect.get(thread, "activeProviderThreadId");
+          const codexResult = await spawnCodexTurn({
+            cwd: workspace,
+            prompt: history[history.length - 1]?.content ?? "",
+            ...(claudeModel === undefined ? {} : { model: claudeModel }),
+            ...(typeof priorSession === "string" && priorSession.length > 0
+              ? { sessionId: priorSession }
+              : {}),
+            runtimeMode: String(Reflect.get(thread, "runtimeMode") ?? "full-access"),
+            onSpawn: (processHandle) => {
+              nativeTurnProcesses[threadId] = processHandle;
+            },
+            onText: emitPartial,
+            onToolEvent: (event) => {
+              const itemNow = nowIso();
+              const item: Record<string, unknown> = {
+                ...nativeTurnItemBase(
+                  NodeCrypto.randomUUID(),
+                  threadId,
+                  runId,
+                  record.turnItems.length,
+                  itemNow,
+                ),
+                ...(event.kind === "command"
+                  ? { type: "command_execution", input: event.detail, title: event.title }
+                  : event.kind === "file-change"
+                    ? { type: "file_change", fileName: event.detail, title: event.title }
+                    : { type: "command_execution", input: event.detail, title: event.title }),
+              };
+              if (event.kind === "command") {
+                replaceCommandOutput(threadId, String(Reflect.get(item, "id") ?? ""), "", true);
+              }
+              record.turnItems.push(item);
+              const toolSequence = appendNativeThreadEvents(
+                baseDir,
+                readNativeShellState(baseDir),
+                record,
+                [{ type: "turn-item.updated", payload: { ...item } }],
+              );
+              publishNativeShellThread(toolSequence, record);
+            },
+          });
+          if (codexResult.sessionId !== undefined) {
+            Reflect.set(thread, "activeProviderThreadId", codexResult.sessionId);
+          }
+          return { text: codexResult.text, error: codexResult.error };
+        })()
     : !useAgent
       ? providerInstance === "devReplay"
         ? {
@@ -2142,7 +2223,8 @@ const handleDispatch = (
     payload.type !== "thread.delete" &&
     payload.type !== "thread.stop" &&
     payload.type !== "thread.model-selection.set" &&
-    payload.type !== "checkpoint.rollback"
+    payload.type !== "checkpoint.rollback" &&
+    payload.type !== "thread.fork"
   ) {
     closeForFallback(socket, options, ticket);
     return;
@@ -2401,6 +2483,42 @@ const handleDispatch = (
       sendSuccess(socket, requestId, { sequence });
       return;
     }
+    if (payload.type === "thread.fork") {
+      const source = findNativeThread(state, String(payload.sourceThreadId ?? ""));
+      if (source === undefined) {
+        sendFailure(socket, requestId, "Thread not found.");
+        return;
+      }
+      const targetThreadId = String(payload.targetThreadId ?? NodeCrypto.randomUUID());
+      const forked = nativeForkedThread({
+        source,
+        targetThreadId,
+        ...(typeof payload.title === "string" ? { title: payload.title } : {}),
+        ...(payload.sideChat === true ? { sideChat: true } : {}),
+        ...(typeof payload.sourcePoint === "object" && payload.sourcePoint !== null
+          ? { sourcePoint: payload.sourcePoint as Record<string, unknown> }
+          : {}),
+        now,
+        createdBy: payload.createdBy,
+        creationSource: payload.creationSource,
+      });
+      const record: NativeThreadRecord = {
+        thread: forked.thread,
+        runs: forked.runs,
+        messages: forked.messages,
+        turnItems: forked.turnItems,
+        ...emptyNativeThreadCollections(),
+        plans: forked.plans,
+        events: [],
+      };
+      state.threads.push(record);
+      const sequence = appendNativeThreadEvents(options.baseDir, state, record, [
+        { type: "thread.created", payload: record.thread },
+      ]);
+      publishNativeShellThread(sequence, record);
+      sendSuccess(socket, requestId, { sequence });
+      return;
+    }
 
     const threadId = String(payload.threadId ?? "");
     const record = findNativeThread(state, threadId);
@@ -2409,19 +2527,6 @@ const handleDispatch = (
       return;
     }
     const thread = record.thread;
-    const incomingSelection = (
-      typeof payload.modelSelection === "object" && payload.modelSelection !== null
-        ? payload.modelSelection
-        : Reflect.get(thread, "modelSelection")
-    ) as Record<string, unknown>;
-    const incomingProvider =
-      Reflect.get(incomingSelection, "instanceId") ??
-      Reflect.get(thread, "providerInstanceId") ??
-      "devReplay";
-    if (incomingProvider === "codex") {
-      closeForFallback(socket, options, ticket);
-      return;
-    }
     const dispatchMode = payload.dispatchMode;
     const steer =
       payload.deliveryIntent === "steer" ||
@@ -2745,10 +2850,6 @@ const handleRpcMessage = (
     return;
   }
   if (method === "subscribeDeviceState") {
-    if (!canUseNativeDeviceState()) {
-      closeForFallback(socket, options, ticket);
-      return;
-    }
     sendChunk(socket, requestId, [nativeDeviceState()]);
     return;
   }
@@ -2911,36 +3012,13 @@ const handleRpcMessage = (
   }
   if (method === "orchestration.searchThreads") {
     const state = readNativeShellState(options.baseDir);
-    const query = String(payload.query ?? "").toLowerCase();
+    const query = String(payload.query ?? "");
     const limit = typeof payload.limit === "number" ? payload.limit : 20;
-    const matches: Array<Record<string, unknown>> = [];
-    if (query.length >= 2) {
-      for (const record of state.threads) {
-        if (matches.length >= limit) break;
-        const threadMessages = (record.messages ?? []) as ReadonlyArray<Record<string, unknown>>;
-        for (let index = threadMessages.length - 1; index >= 0; index -= 1) {
-          if (matches.length >= limit) break;
-          const message = threadMessages[index];
-          if (message === undefined) continue;
-          const text = String(Reflect.get(message, "text") ?? "");
-          const at = text.toLowerCase().indexOf(query);
-          if (at < 0) continue;
-          const start = Math.max(0, at - 60);
-          const snippet = text.slice(start, Math.min(text.length, at + query.length + 120));
-          matches.push({
-            threadId: Reflect.get(record.thread, "id") ?? "",
-            projectId: Reflect.get(record.thread, "projectId") ?? "",
-            source: Reflect.get(message, "role") === "assistant" ? "assistant" : "user",
-            snippet: snippet.slice(0, 240),
-            messageCreatedAt: Reflect.get(message, "createdAt") ?? null,
-            hits: 1,
-            ...(Reflect.get(message, "id") === undefined
-              ? {}
-              : { messageId: Reflect.get(message, "id") }),
-          });
-        }
-      }
-    }
+    const indexed = searchNativeMessages(options.baseDir, query, limit);
+    const matches =
+      indexed !== undefined && indexed.length > 0
+        ? indexed
+        : scanNativeMessages(state.threads, query, limit);
     sendSuccess(socket, requestId, { matches });
     return;
   }
@@ -2985,15 +3063,10 @@ const handleRpcMessage = (
   }
   if (method === "orchestration.getThreadFamily") {
     const state = readNativeShellState(options.baseDir);
-    const record = findNativeThread(state, String(payload.threadId ?? ""));
-    // Native threads have no fork/subagent lineage yet, so the family is the
-    // thread itself. An unknown thread has an empty family, per the contract.
+    const family = nativeFamilyThreads(state.threads, String(payload.threadId ?? ""));
     sendSuccess(socket, requestId, {
       snapshotSequence: state.sequence,
-      threads:
-        record !== undefined && Reflect.get(record.thread, "deletedAt") == null
-          ? [nativeThreadShell(record)]
-          : [],
+      threads: family.map(nativeThreadShell),
     });
     return;
   }
@@ -3159,6 +3232,88 @@ const handleRpcMessage = (
       return;
     }
     sendSuccess(socket, requestId, minted);
+    return;
+  }
+  if (method === "orchestration.forceStopThread") {
+    const threadId = String(payload.threadId ?? "");
+    const record = findNativeThread(readNativeShellState(options.baseDir), threadId);
+    if (record === undefined) {
+      sendFailure(socket, requestId, "Thread not found.");
+      return;
+    }
+    const requestedRunId = payload.runId;
+    const latestRunId = Reflect.get(record.thread, "latestRunId") ?? Reflect.get(record.thread, "activeRunId");
+    if (
+      typeof requestedRunId === "string" &&
+      typeof latestRunId === "string" &&
+      requestedRunId !== latestRunId
+    ) {
+      sendFailure(socket, requestId, "A new turn started, so nothing was force stopped.");
+      return;
+    }
+    const liveProcess = nativeTurnProcesses[threadId];
+    if (liveProcess !== undefined) {
+      try {
+        liveProcess.kill("SIGKILL");
+      } catch {
+        // Already gone.
+      }
+      delete nativeTurnProcesses[threadId];
+    }
+    const now = new Date().toISOString();
+    Reflect.set(record.thread, "activeRunId", null);
+    Reflect.set(record.thread, "status", "idle");
+    Reflect.set(record.thread, "updatedAt", now);
+    const lastRun = record.runs[record.runs.length - 1];
+    if (lastRun !== undefined && Reflect.get(lastRun, "status") === "running") {
+      Reflect.set(lastRun, "status", "interrupted");
+      Reflect.set(lastRun, "completedAt", now);
+    }
+    const sequence = appendNativeThreadEvents(
+      options.baseDir,
+      readNativeShellState(options.baseDir),
+      record,
+      [
+        { type: "thread.updated", payload: record.thread },
+        ...(lastRun === undefined ? [] : [{ type: "run.updated", payload: lastRun }]),
+      ],
+    );
+    publishNativeShellThread(sequence, record);
+    sendSuccess(socket, requestId, {
+      outcome: liveProcess === undefined ? "released" : "killed",
+      sharedWithThreadIds: [],
+    });
+    return;
+  }
+  if (method === "orchestration.getWorkflowScript") {
+    const result = readNativeWorkflowScript({ scriptPath: String(payload.scriptPath ?? "") });
+    if ("error" in result) {
+      sendFailure(socket, requestId, result.error);
+      return;
+    }
+    sendSuccess(socket, requestId, result);
+    return;
+  }
+  if (method === "orchestration.getNativeChildWork") {
+    sendSuccess(socket, requestId, { children: [] });
+    return;
+  }
+  if (method === "orchestration.stopWorkflow") {
+    sendSuccess(socket, requestId, undefined);
+    return;
+  }
+  if (method === "orchestration.subscribePromptSuggestion") {
+    sendChunk(socket, requestId, []);
+    return;
+  }
+  if (method === "assets.persistChatAttachments") {
+    const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
+    sendSuccess(socket, requestId, { attachments });
+    return;
+  }
+  if (method === "attachments.delete") {
+    deleteAttachment(options.baseDir, String(payload.attachmentId ?? ""));
+    sendSuccess(socket, requestId, undefined);
     return;
   }
   if (method === "attachments.createUploadUrl") {
