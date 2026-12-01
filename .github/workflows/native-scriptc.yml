@@ -22,7 +22,7 @@ on:
       - ".github/workflows/native-scriptc.yml"
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: native-scriptc-${{ github.event.pull_request.number || github.ref }}
@@ -99,6 +99,15 @@ jobs:
           fi
           node --experimental-strip-types scripts/metrics/native-lean/milestone.ts --out apps/server/dist "${extra[@]}"
 
+      - name: Milestone summary
+        if: always() && !cancelled()
+        run: |
+          {
+            echo "## Native lean milestone"
+            echo
+            test -f apps/server/dist/native-lean-compare.md && cat apps/server/dist/native-lean-compare.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload milestone artifacts
         if: always() && !cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -143,22 +152,29 @@ jobs:
             test -e "$file" || continue
             files+=("$file")
           done
-          if gh release view "$tag" >/dev/null 2>&1; then
-            test ${#files[@]} -eq 0 || gh release upload "$tag" "${files[@]}" --clobber
-            gh release edit "$tag" --notes-file "$notes" --prerelease --latest=false
-          elif test ${#files[@]} -eq 0; then
-            gh release create "$tag" \
-              --target "$GITHUB_SHA" \
-              --title "Native scriptc ${tag}" \
-              --notes-file "$notes" \
-              --prerelease \
-              --latest=false
-          else
-            gh release create "$tag" \
-              --target "$GITHUB_SHA" \
-              --title "Native scriptc ${tag}" \
-              --notes-file "$notes" \
-              --prerelease \
-              --latest=false \
-              "${files[@]}"
+          publish() {
+            if gh release view "$tag" >/dev/null 2>&1; then
+              test ${#files[@]} -eq 0 || gh release upload "$tag" "${files[@]}" --clobber
+              gh release edit "$tag" --notes-file "$notes" --prerelease --latest=false
+            elif test ${#files[@]} -eq 0; then
+              gh release create "$tag" \
+                --target "$GITHUB_SHA" \
+                --title "Native scriptc ${tag}" \
+                --notes-file "$notes" \
+                --prerelease \
+                --latest=false
+            else
+              gh release create "$tag" \
+                --target "$GITHUB_SHA" \
+                --title "Native scriptc ${tag}" \
+                --notes-file "$notes" \
+                --prerelease \
+                --latest=false \
+                "${files[@]}"
+            fi
+          }
+          if ! publish; then
+            echo "::warning::GITHUB_TOKEN cannot create releases (403). Enable Actions read/write for this repo, or upload the native-scriptc artifact from this run."
+            cat "$notes"
+            exit 1
           fi
