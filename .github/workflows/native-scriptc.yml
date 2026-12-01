@@ -122,6 +122,7 @@ jobs:
 
       - name: Publish GitHub prerelease
         if: always() && !cancelled() && github.event_name != 'pull_request' && (github.event_name == 'push' || inputs.publish)
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
