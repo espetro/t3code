@@ -31,7 +31,9 @@
     "record:kiro-replay": "node scripts/record-kiro-acp-replay-fixture.ts",
     "record:muse-replay": "node scripts/record-muse-msp-replay-fixture.ts",
     "generate": "graphqlgen",
-    "generate:expo-schema": "node scripts/fetch-expo-schema.ts"
+    "generate:expo-schema": "node scripts/fetch-expo-schema.ts",
+    "build:scriptc": "node scripts/build-scriptc.ts",
+    "package:scriptc": "node scripts/package-scriptc.ts"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.321",
@@ -83,7 +85,8 @@
     "undici": "catalog:",
     "yaml": "catalog:",
     "yauzl": "^3.4.0",
-    "zod": "^4.6.5"
+    "zod": "^4.6.5",
+    "@cutils/sqlite": "^0.8.1"
   },
   "devDependencies": {
     "@effect/graphql-generator": "catalog:",
