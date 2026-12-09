@@ -32,3 +32,9 @@ Brief item 1 (reactors cost) is **live and precisely measured**:
 ## Recommendation
 
 Open an **issue** with the measurement table first (cheap, no review burden, tests maintainer appetite), then implement whichever design they bless. The measurement is the strong card: 101 → 1 points per sweep is a 99% cost reduction on the sync hot path.
+
+## Update 2026-12-09 — staleness recheck against upstream `6edf38b7fd`
+
+- **Finding 2 (activity re-reads): already fixed upstream.** `PullRequestService.ts` now has `activityCache` (`Cache.makeWith`, keyed by PR ref, TTL by `detailTimeToLive(state)`), plus detail/preview/diff caches. Do not implement.
+- **Finding 3 (per-branch sync): still live** — `ThreadPullRequestServiceV2.synchronize` calls `git.branchPullRequest` once per (project, cwd, branch) group per sweep, and only no-PR branches are throttled. But note `GitManager.branchPullRequest` already has deep local caching layers (`rememberPrLookupGitState`, settled fingerprints); a batching rewrite is high-review-burden in heavily optimized code. Assess carefully before attempting; may be better as an issue discussion than a PR.
+- **Finding 1 (reactors): still live and the biggest win** — `pullRequestReviews.graphql` unchanged. Multi-surface but additive/deferral rather than rewrite. Recommended implementation order: (a) cheap server-only variant first: skip `ReviewThreads` entirely when `reviewThreads.totalCount` is 0 — saves ~10 of 14 points on threadless PRs; (b) then the lazy-reactors split.
