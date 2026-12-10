@@ -2,8 +2,6 @@ import type {
   RelayAgentActivityAggregateState,
   RelayAgentActivityState,
 } from "@t3tools/contracts/relay";
-import * as DateTime from "effect/DateTime";
-import * as Option from "effect/Option";
 import {
   agentActivityExpiresAt,
   isExpiredAgentActivityState,
@@ -62,10 +60,7 @@ function isRecentTerminalState(state: RelayAgentActivityState, nowMs: number): b
   if (!isTerminalPhase(state)) {
     return false;
   }
-  const updatedAtMs = Option.match(DateTime.make(state.updatedAt), {
-    onNone: () => Number.NaN,
-    onSome: (dt) => dt.epochMilliseconds,
-  });
+  const updatedAtMs = Date.parse(state.updatedAt);
   if (Number.isNaN(updatedAtMs)) {
     return false;
   }
