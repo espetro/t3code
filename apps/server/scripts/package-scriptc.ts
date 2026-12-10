@@ -1,0 +1,109 @@
+#!/usr/bin/env node
+/* oxlint-disable t3code/no-global-process-runtime -- packaging script: the host platform is the input, not injected runtime */
+// Packages the scriptc native front door with the lazy compatibility-server bundle.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
+
+const serverDir = NodePath.resolve(NodeURL.fileURLToPath(new URL("..", import.meta.url)));
+const distDir = NodePath.join(serverDir, "dist");
+const platform = `${process.platform}-${process.arch}`;
+const includeNodeRuntime = process.env.T3_PACKAGE_NODE_RUNTIME !== "0";
+const includeClient = process.env.T3_PACKAGE_CLIENT !== "0";
+const runtimeFlavor = `${includeNodeRuntime ? "standalone" : "system-node"}${includeClient ? "" : "-core"}`;
+const packageDir = NodePath.join(distDir, `t3-native-${platform}-${runtimeFlavor}`);
+const archive = NodePath.join(distDir, `t3-native-${platform}-${runtimeFlavor}.tar.gz`);
+const zstdArchive = NodePath.join(distDir, `t3-native-${platform}-${runtimeFlavor}.tar.zst`);
+
+const copyFile = (from: string, to: string) => {
+  NodeFS.mkdirSync(NodePath.dirname(to), { recursive: true });
+  NodeFS.copyFileSync(from, to);
+};
+
+const copyDirectory = (from: string, to: string) => {
+  NodeFS.mkdirSync(to, { recursive: true });
+  for (const entry of NodeFS.readdirSync(from, { withFileTypes: true })) {
+    if (entry.name.endsWith(".map")) continue;
+    const source = NodePath.join(from, entry.name);
+    const target = NodePath.join(to, entry.name);
+    if (entry.isDirectory()) copyDirectory(source, target);
+    else if (entry.isFile()) copyFile(source, target);
+  }
+};
+
+const bytesIn = (directory: string): number => {
+  let total = 0;
+  for (const entry of NodeFS.readdirSync(directory, { withFileTypes: true })) {
+    const file = NodePath.join(directory, entry.name);
+    if (entry.isDirectory()) total += bytesIn(file);
+    else if (entry.isFile()) total += NodeFS.statSync(file).size;
+  }
+  return total;
+};
+
+const main = () => {
+  for (const required of ["t3", "bin.mjs", ...(includeClient ? ["client/index.html"] : [])]) {
+    if (!NodeFS.existsSync(NodePath.join(distDir, required))) {
+      throw new Error(`Missing ${required}; run node scripts/build-scriptc.ts first.`);
+    }
+  }
+  NodeFS.rmSync(packageDir, { recursive: true, force: true });
+  NodeFS.rmSync(archive, { force: true });
+  NodeFS.rmSync(zstdArchive, { force: true });
+  NodeFS.mkdirSync(packageDir, { recursive: true });
+
+  copyFile(NodePath.join(distDir, "t3"), NodePath.join(packageDir, "t3-native"));
+  for (const entry of NodeFS.readdirSync(distDir)) {
+    if (entry.endsWith(".map") || entry.endsWith(".ll")) continue;
+    if (!entry.endsWith(".mjs") && !entry.endsWith(".cjs") && !entry.endsWith(".ts")) continue;
+    copyFile(NodePath.join(distDir, entry), NodePath.join(packageDir, entry));
+  }
+  if (includeClient) {
+    copyDirectory(NodePath.join(distDir, "client"), NodePath.join(packageDir, "client"));
+  }
+
+  if (includeNodeRuntime) {
+    copyFile(process.execPath, NodePath.join(packageDir, "node"));
+    NodeFS.chmodSync(NodePath.join(packageDir, "node"), 0o755);
+  }
+
+  const launcher = `#!/bin/sh\nset -eu\nDIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n${
+    includeNodeRuntime ? 'export T3_NATIVE_FALLBACK_NODE="$DIR/node"\n' : ""
+  }exec "$DIR/t3-native" "$@"\n`;
+  NodeFS.writeFileSync(NodePath.join(packageDir, "t3"), launcher, { mode: 0o755 });
+  NodeFS.chmodSync(NodePath.join(packageDir, "t3"), 0o755);
+  NodeFS.chmodSync(NodePath.join(packageDir, "t3-native"), 0o755);
+
+  NodeChildProcess.execFileSync(
+    "tar",
+    ["-C", distDir, "-czf", archive, NodePath.basename(packageDir)],
+    { stdio: "inherit" },
+  );
+  let zstdArchiveBytes: number | undefined;
+  const zstdAvailable =
+    process.env.T3_PACKAGE_ZSTD !== "0" &&
+    NodeChildProcess.spawnSync("zstd", ["--version"], { stdio: "ignore" }).status === 0;
+  if (zstdAvailable) {
+    const uncompressedTar = NodePath.join(distDir, `${NodePath.basename(packageDir)}.tar`);
+    NodeFS.rmSync(uncompressedTar, { force: true });
+    NodeChildProcess.execFileSync(
+      "tar",
+      ["-C", distDir, "-cf", uncompressedTar, NodePath.basename(packageDir)],
+      { stdio: "inherit" },
+    );
+    NodeChildProcess.execFileSync("zstd", ["-19", "-q", "-f", uncompressedTar], {
+      stdio: "inherit",
+    });
+    NodeFS.rmSync(uncompressedTar, { force: true });
+    NodeFS.renameSync(`${uncompressedTar}.zst`, zstdArchive);
+    zstdArchiveBytes = NodeFS.statSync(zstdArchive).size;
+  }
+  const unpackedBytes = bytesIn(packageDir);
+  const archiveBytes = NodeFS.statSync(archive).size;
+  process.stdout.write(
+    `${JSON.stringify({ packageDir, archive, unpackedBytes, archiveBytes, zstdArchive, zstdArchiveBytes, includeNodeRuntime }, null, 2)}\n`,
+  );
+};
+
+main();
