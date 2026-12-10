@@ -3,9 +3,6 @@ import type {
   RelayAgentActivityAggregateState,
   RelayAgentActivityState,
 } from "@t3tools/contracts/relay";
-import * as DateTime from "effect/DateTime";
-import * as Option from "effect/Option";
-
 import type { ApnsNotificationPayload } from "./apnsDeliveryJobs.ts";
 
 export function isTerminalPhase(state: RelayAgentActivityState): boolean {
@@ -23,10 +20,7 @@ export const MAX_AGENT_ACTIVITY_ROW_TTL_MS = Math.max(
 export function agentActivityExpiresAt(
   state: Pick<RelayAgentActivityState, "phase" | "updatedAt">,
 ): number {
-  const updatedAtMs = Option.match(DateTime.make(state.updatedAt), {
-    onNone: () => Number.NaN,
-    onSome: (dt) => dt.epochMilliseconds,
-  });
+  const updatedAtMs = Date.parse(state.updatedAt);
   if (Number.isNaN(updatedAtMs)) {
     return Number.NaN;
   }
