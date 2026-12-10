@@ -1699,6 +1699,9 @@ importers:
       '@electric-sql/pglite':
         specifier: 0.3.15
         version: 0.3.15
+      '@scriptc/runtime-wasm32-wasi':
+        specifier: 0.5.2
+        version: 0.5.2
       '@types/node':
         specifier: 24.12.4
         version: 24.12.4
@@ -7581,6 +7584,9 @@ packages:
   '@scalar/validation@0.6.9':
     resolution: {integrity: sha512-ep4aZE96geACbUjIyx+jr7QCouCs4FUZjVnHrDPYqGQX93LeVyy0K93dtDkb0IDEqyC3iSNF2t0SUhCR2KcQdw==}
     engines: {node: '>=20'}
+
+  '@scriptc/runtime-wasm32-wasi@0.5.2':
+    resolution: {integrity: sha512-0+Rzoj8Rif1+FasupC5LqGxAJdryv3JEgChVT2eyHo/G5fqeya2nCCdB4fok4RxabsJtgGkUYsqEhCyS8pleYQ==}
 
   '@shadcn/lint@0.1.5':
     resolution: {integrity: sha512-EkKJfJqSrx8lHgsxw9m304//l2cc/bHLH1vjZz1KwPBEv5uU+TQY1UHuzs03+/FiydNtAb5NX9sW4VrV/udNfQ==}
@@ -19147,6 +19153,8 @@ snapshots:
       zod: 4.6.7
 
   '@scalar/validation@0.6.9': {}
+
+  '@scriptc/runtime-wasm32-wasi@0.5.2': {}
 
   '@shadcn/lint@0.1.5':
     dependencies:

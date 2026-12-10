@@ -1,0 +1,27 @@
+{
+  "profile_format": 2,
+  "name": "payloads",
+  "entry": "/home/ubuntu/repos/t3code-upstream/infra/relay/src/wasm/payloadsWasmEntry.ts",
+  "emission": "llvm",
+  "optimization": "release",
+  "abi": {
+    "prefix": "payloads_",
+    "init_symbol": "payloads_init",
+    "sink_register_symbol": "payloads_sink",
+    "result_reset_symbol": "payloads_reset"
+  },
+  "exports": [
+    {
+      "export": "truncateText",
+      "symbol": "payloads_truncate",
+      "params": ["string", "u32"],
+      "returns": "string"
+    },
+    {
+      "export": "sanitizeApnsPayloadJson",
+      "symbol": "payloads_sanitize_apns",
+      "params": ["string"],
+      "returns": "string"
+    }
+  ]
+}
