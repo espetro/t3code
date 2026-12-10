@@ -28,3 +28,7 @@ Expected effect: every DPoP-authenticated relay request drops ~2.8 ms of isolate
 ## Status
 
 Not yet implemented. Measurements verified; sig-format compatibility matrix is the first implementation step.
+
+## Update 2026-12-09 — apnsJwt migration rejected after implementation attempt
+
+WebCrypto ECDSA signing is randomized; the relay's APNs design depends on RFC 6979 determinism: `ApnsProviderTokens` quantizes `iat` to reuse windows and a test enforces byte-identical tokens across isolates within a window. Noble's deterministic sign is load-bearing, not incidental. A randomized signer causes token churn toward APNs whenever an isolate's cache evicts mid-window. Not shippable without overriding deliberate upstream design — dropped. WebCrypto sign measured at 0.12 ms/op for reference, but the win cannot be collected.
