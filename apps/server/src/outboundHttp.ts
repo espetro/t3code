@@ -25,14 +25,15 @@ export function makeHttp1Dispatcher(
     : undefined,
 ): Undici.Dispatcher {
   return proxy === undefined
-    ? new undici.Agent({ ...options, allowH2: false })
+    ? new undici.Agent({ ...options, allowH2: false } as Undici.Agent.Options)
     : new undici.EnvHttpProxyAgent({
         ...proxy,
         ...options,
         allowH2: false,
         // ProxyAgent's connector forces h2 and ignores allowH2; replace it for HTTPS proxies.
-        clientFactory: (origin) => new undici.Pool(origin, { allowH2: false }),
-      });
+        clientFactory: (origin) =>
+          new undici.Pool(origin, { allowH2: false } as Undici.Pool.Options),
+      } as Undici.EnvHttpProxyAgent.Options);
 }
 
 /** Preserves the EnvHttpProxyAgent installed by --use-env-proxy / NODE_USE_ENV_PROXY. */
