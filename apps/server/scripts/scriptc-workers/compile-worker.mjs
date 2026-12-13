@@ -2,10 +2,16 @@
 // Usage: compile-worker.mjs <entry-abs-path> <out-dir> [extra-external...]
 // Heavy deps stay external so effect compiles as a typed package and the
 // Claude Agent SDK auto-islands. Details: README.md in this directory.
-import { build } from "esbuild";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";
+import * as NodeModule from "node:module";
+
+// esbuild rides in as vite's transitive dependency; reach it through the
+// web app's vite since pnpm does not hoist it.
+const webRequire = NodeModule.createRequire(new URL("../../../web/package.json", import.meta.url));
+const viteRequire = NodeModule.createRequire(webRequire.resolve("vite/package.json"));
+const { build } = viteRequire("esbuild");
 
 const [entry, outDir, ...extraExternals] = process.argv.slice(2);
 if (!entry || !outDir) {
