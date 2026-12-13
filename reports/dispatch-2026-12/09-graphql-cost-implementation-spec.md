@@ -47,5 +47,6 @@ Open an **issue** with the measurement table first (cheap, no review burden, tes
 
 ## Status
 
-- PR #52022 open: skip ReviewThreads when totalCount=0 (server-only).
-- Design proposal for the full lazy-reactors split posted on #48450 (comment 7562534918) — awaiting maintainer decision on render-trigger vs hover-trigger before implementing. Do not build the multi-surface change before that signal; if silence persists >1 week, implement render-trigger variant as the sensible default.
+- PR #52022 **closed unmerged 2026-12-12** (contributor quota, not maintainer rejection — the pipeline's only failure was an unrelated flaky Test job). The skip-when-totalCount=0 patch exists in the fork if quota frees up.
+- PR #52044 (DPoP WebCrypto) also closed unmerged the same day, same reason.
+- Design proposal for the full lazy-reactors split posted on #48450 (comment 7562534918) — still no maintainer signal as of 2026-12-13 (day 4). Do not build the multi-surface change before that signal; if silence persists >1 week (i.e. after 2026-12-16), implement the render-trigger variant as the sensible default.
