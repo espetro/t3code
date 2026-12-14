@@ -14,6 +14,7 @@ export default {
     copy: {
       "../server/dist/t3-island": "bin/t3-island",
       "../server/dist/island-deps": "bin/island-deps",
+      "../server/dist/t3-island.libnode": "bin/t3-island.libnode",
       "../server/dist/ptylib-sidecar": "bin/ptylib-sidecar",
       "dist-preload/bridge.js": "bin/bridge-preload.js",
     },

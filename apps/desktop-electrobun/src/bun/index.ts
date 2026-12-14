@@ -6,6 +6,7 @@ import { dispatchBridgeRequest, registerBridgeEmitter } from "./rpcDispatcher.ts
 import type { BridgeRPC } from "../shared/bridgeSchema.ts";
 import "./shellServices.ts";
 import "./stateServices.ts";
+import "./desktopServices.ts";
 
 // Electrobun desktop shell for t3code: window + webview + lifecycle over the
 // scriptc island server. The server binary ships beside the shell; the shell
@@ -116,12 +117,6 @@ const spawnServer = () => {
     env: {
       ...process.env,
       T3_PTY_ADAPTER: process.env.T3_PTY_ADAPTER ?? "sidecar",
-      // the island binary loads its embedded Node runtime from libnode at
-      // runtime; the baked-in default is the compiler host's nvm path, which
-      // only exists on the build machine.
-      SCRIPTC_LIBNODE:
-        process.env.SCRIPTC_LIBNODE ??
-        path.join(path.dirname(SERVER_BIN), "island-deps", "libnode"),
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
