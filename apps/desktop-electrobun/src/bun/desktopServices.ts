@@ -1,7 +1,7 @@
 // OS-integration bridge services built on electrobun's own host APIs:
 // file dialogs and clipboard. Semantics mirror the Electron implementations.
 
-import { Utils } from "electrobun/main";
+import { Utils, Dock } from "electrobun/main";
 import * as fs from "node:fs";
 import { registerBridgeMethods } from "./rpcDispatcher.ts";
 
@@ -44,5 +44,36 @@ registerBridgeMethods({
         text,
       };
     });
+  },
+});
+
+// Batch: badge, media-read, zoom. Badge maps to the dock where the platform
+// has one (macOS) and is an honest no-op elsewhere — linux launcher badges
+// are desktop-environment-specific and electrobun exposes no API for them.
+
+registerBridgeMethods({
+  setNotificationBadge: (params) => {
+    const badge = params as { count?: number } | null;
+    if (process.platform === "darwin") {
+      const count = badge?.count ?? 0;
+      Dock.setBadge(count > 0 ? String(count) : "");
+    }
+  },
+  // readMedia proxies media bytes through the shell because the webview's
+  // own fetch is constrained by the page origin; the shell has no such
+  // boundary. Mirrors the Electron implementation's shape exactly.
+  readMedia: async (params) => {
+    if (typeof params !== "string" || params.length === 0) return null;
+    try {
+      const response = await fetch(params);
+      const data = new Uint8Array(await response.arrayBuffer());
+      return {
+        status: response.status,
+        mimeType: response.headers.get("content-type") ?? "application/octet-stream",
+        data,
+      };
+    } catch {
+      return null;
+    }
   },
 });
