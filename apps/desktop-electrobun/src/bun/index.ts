@@ -10,8 +10,18 @@ import "./shellServices.ts";
 // spawns it, reads the pairing URL off its stdout, and points the webview at
 // it. This is the vertical slice — the 93-method desktopBridge parity surface
 // lands incrementally behind the RPC dispatcher.
-const SERVER_BIN = process.env.T3_SERVER_BIN ?? path.join(__dirname, "..", "..", "bin", "t3-island");
-const SERVER_ARGS = process.env.T3_SERVER_ARGS?.split(" ") ?? ["serve", "--port", "0"];
+// dev builds load the bun process from the source tree while the copied
+// binaries land in the bundle resources; packaged builds are the reverse.
+// Probe both rather than assume the layout.
+const SERVER_BIN_CANDIDATES = [
+  process.env.T3_SERVER_BIN,
+  path.join(__dirname, "..", "..", "bin", "t3-island"),
+  path.join(__dirname, "..", "bin", "t3-island"),
+  path.join(__dirname, "..", "..", "..", "server", "dist", "t3-island"),
+].filter((candidate): candidate is string => typeof candidate === "string");
+const SERVER_BIN =
+  SERVER_BIN_CANDIDATES.find((candidate) => fs.existsSync(candidate)) ?? SERVER_BIN_CANDIDATES[0];
+const SERVER_ARGS = process.env.T3_SERVER_ARGS?.split(" ") ?? ["serve"];
 const FALLBACK_URL = process.env.T3_PAIR_URL;
 
 const log = (message: string) => console.error(`[shell] ${message}`);
@@ -64,6 +74,12 @@ const spawnServer = () => {
     env: {
       ...process.env,
       T3_PTY_ADAPTER: process.env.T3_PTY_ADAPTER ?? "sidecar",
+      // the island binary loads its embedded Node runtime from libnode at
+      // runtime; the baked-in default is the compiler host's nvm path, which
+      // only exists on the build machine.
+      SCRIPTC_LIBNODE:
+        process.env.SCRIPTC_LIBNODE ??
+        path.join(path.dirname(SERVER_BIN), "island-deps", "libnode"),
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
