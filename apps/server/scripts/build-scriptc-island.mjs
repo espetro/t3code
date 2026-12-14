@@ -68,7 +68,7 @@ NodeFS.writeFileSync(binPath, bin);
 
 // 3. copy the external packages the bundle loads from disk, resolving them
 // through the server's own node_modules (pnpm symlinks)
-const EMBED_PACKAGES = ["@ff-labs/fff-node", "ffi-rs", "koffi", "@koromix/koffi-linux-x64"];
+const EMBED_PACKAGES = ["@ff-labs/fff-node", "ffi-rs", "koffi", "@koromix/koffi-linux-x64", "node-pty"];
 const serverNodeModules = NodePath.join(serverDir, "node_modules");
 // Platform packages are transitive (koffi ships them per-platform); resolve
 // through the pnpm store when the hoist does not link them at the top level.
@@ -167,13 +167,12 @@ NodeFS.writeFileSync(
 var path = require("node:path");
 var fs = require("node:fs");
 var os = require("node:os");
-function provisionUndici() {
-  var shipped = path.join(path.dirname(process.execPath), "island-deps", "undici");
-  try {
-    if (!fs.statSync(shipped).isDirectory()) return;
-  } catch (e) {
-    return;
-  }
+// Provision the pieces that never reach the extraction: undici (compiles
+// through the compiler's native shim instead) and the web client (too big to
+// embed; the server resolves it at import.meta.dirname/client). Copying is
+// once per binary version: the extraction is content-keyed and persists.
+function provision() {
+  var base = path.join(path.dirname(process.execPath), "island-deps");
   var cacheRoot = path.join(os.homedir(), ".cache", "scriptc", "node-islands");
   var hashes;
   try {
@@ -181,23 +180,60 @@ function provisionUndici() {
   } catch (e) {
     return;
   }
-  for (var h = 0; h < hashes.length; h++) {
-    var nm = path.join(cacheRoot, hashes[h], "node_modules");
-    var dest = path.join(nm, "undici");
+  // no statSync().isDirectory(): it has no scriptc lowering in the native
+  // entry — cpSync failure covers the missing-source case already.
+  var copyIfMissing = function (src, dest) {
     try {
-      if (fs.statSync(path.join(nm, "t3-server")).isDirectory() && !fs.existsSync(dest)) {
-        fs.cpSync(shipped, dest, { recursive: true });
+      if (!fs.existsSync(dest)) {
+        fs.cpSync(src, dest, { recursive: true });
       }
     } catch (e) {}
+  };
+  for (var h = 0; h < hashes.length; h++) {
+    var nm = path.join(cacheRoot, hashes[h], "node_modules");
+    if (!fs.existsSync(path.join(nm, "t3-server", "package.json"))) continue;
+    copyIfMissing(path.join(base, "undici"), path.join(nm, "undici"));
+    copyIfMissing(path.join(base, "client"), path.join(nm, "t3-server", "client"));
   }
 }
-provisionUndici();
+// the extraction is lazy per module: on a cold cache the t3-server tree only
+// appears when the import below triggers it, so provisioning retries while
+// the import races ahead. The bundle's own undici use is lazy too (first
+// outbound request), which is seconds into boot — the loop wins easily.
+var provisionRounds = 0;
+var provisionTimer = setInterval(function () {
+  provisionRounds++;
+  provision();
+  if (provisionRounds >= 60) clearInterval(provisionTimer);
+}, 150);
+provision();
 import("t3-server").catch((error) => {
   console.error(error);
   process.exitCode = 1;
 });
 `,
 );
+
+// ship the web client for the provisioning step when a dist is available:
+// T3CODE_CLIENT_DIST points at a built client directory (the release workflow
+// downloads the client-dist artifact); without it the binary still boots and
+// serves the API, just not the web UI.
+const clientDist = process.env.T3CODE_CLIENT_DIST;
+if (clientDist !== undefined && clientDist.length > 0 && NodeFS.existsSync(NodePath.join(clientDist, "index.html"))) {
+  const clientOut = NodePath.join(serverDir, "dist", "island-deps", "client");
+  NodeFS.rmSync(clientOut, { recursive: true, force: true });
+  NodeFS.mkdirSync(clientOut, { recursive: true });
+  NodeFS.cpSync(clientDist, clientOut, { recursive: true, verbatimSymlinks: false });
+  // sourcemaps are a third of the payload and never served in production
+  const stripMaps = (dir) => {
+    for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
+      const full = NodePath.join(dir, entry.name);
+      if (entry.isDirectory()) stripMaps(full);
+      else if (entry.name.endsWith(".map")) NodeFS.rmSync(full, { force: true });
+    }
+  };
+  stripMaps(clientOut);
+}
 
 // ship undici beside the binary for the entry provisioning step (see above)
 const undiciSrc = resolvePackageDir("undici");
