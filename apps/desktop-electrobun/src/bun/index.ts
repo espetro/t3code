@@ -5,6 +5,7 @@ import * as fs from "node:fs";
 import { dispatchBridgeRequest, registerBridgeEmitter } from "./rpcDispatcher.ts";
 import type { BridgeRPC } from "../shared/bridgeSchema.ts";
 import "./shellServices.ts";
+import "./stateServices.ts";
 
 // Electrobun desktop shell for t3code: window + webview + lifecycle over the
 // scriptc island server. The server binary ships beside the shell; the shell

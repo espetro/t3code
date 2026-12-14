@@ -26,10 +26,21 @@ const openExternal = (url: string) =>
   });
 
 registerBridgeMethods({
-  openExternal: (params) => {
+  openExternal: async (params) => {
     if (typeof params !== "string" || params.length === 0) {
       throw new Error("openExternal expects a url string");
     }
-    return openExternal(params);
+    // the contract result is boolean — the Electron version reports whether
+    // the shell accepted the open
+    try {
+      await openExternal(params);
+      return true;
+    } catch {
+      return false;
+    }
   },
+  // electrobun windows have no native chrome to re-theme — the web content
+  // owns dark/light through CSS — so the port is accept-and-persist; the
+  // shell-side visual outcome is identical either way.
+  setTheme: () => {},
 });
