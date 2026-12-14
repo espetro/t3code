@@ -57,8 +57,9 @@ const loadPreloadDataUrl = (): string | null => {
   ];
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) {
-      const source = fs.readFileSync(candidate, "utf8");
-      return `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
+      // the native layer injects this string verbatim as JavaScript source —
+      // the data: URL form in electrobun's own tests is never decoded anywhere
+      return fs.readFileSync(candidate, "utf8");
     }
   }
   log("preload bundle missing — desktopBridge will be absent in the webview");
@@ -79,7 +80,7 @@ const probeBridge = () => {
       | undefined;
     void request
       ?.evaluateJavascriptWithResponse?.({
-        script: "typeof window.desktopBridge + ':' + Object.keys(window.desktopBridge ?? {}).length",
+        script: "return typeof window.desktopBridge + ':' + Object.keys(window.desktopBridge ?? {}).length",
       })
       .then((result) => log(`desktopBridge probe: ${String(result)}`))
       .catch((error: unknown) => log(`desktopBridge probe failed: ${String(error)}`));
