@@ -1,5 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- isolated CLI worker; no server runtime is loaded here.
-import type * as NodeFS from "node:fs";
+import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 /**
@@ -9,10 +9,7 @@ import * as NodePath from "node:path";
  * writing into, stops that, and everything moves back. Only a folder that is gone is deleted.
  */
 export function removeWorktreeContents(worktreePath: string) {
-  // Electron's `node:fs` never unlinks `.asar` files; `original-fs` is its unpatched fs.
-  const fs =
-    (process.getBuiltinModule("original-fs") as typeof NodeFS | undefined) ??
-    process.getBuiltinModule("node:fs");
+  const fs = NodeFS;
   // Links move as links, so nothing outside the tree is followed. `from` goes only once empty.
   const moveTree = (from: string, to: string) => {
     const { mode } = fs.statSync(from);
