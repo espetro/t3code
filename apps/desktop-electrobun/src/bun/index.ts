@@ -7,6 +7,7 @@ import type { BridgeRPC } from "../shared/bridgeSchema.ts";
 import "./shellServices.ts";
 import "./stateServices.ts";
 import "./desktopServices.ts";
+import { setPreviewHost, previewTabCount } from "./previewService.ts";
 
 // Electrobun desktop shell for t3code: window + webview + lifecycle over the
 // scriptc island server. The server binary ships beside the shell; the shell
@@ -121,7 +122,32 @@ const createWindow = (url: string) => {
     // runs unsandboxed — same trust posture as the Electron shell.
     sandbox: false,
   });
+  setPreviewHost(activeWindow.id, activeWindow.webview.id);
   probeBridge();
+  if (process.env.T3_PREVIEW_PROBE === "1") {
+    // end-to-end preview selftest: inject a <webview> element into the page
+    // and confirm the polyfill→shell round trip creates and positions a real
+    // child BrowserView without errors.
+    setTimeout(() => {
+      const request = activeWindow?.webview.rpc?.request as
+        | { evaluateJavascriptWithResponse?: (args: { script: string }) => Promise<unknown> }
+        | undefined;
+      void request
+        ?.evaluateJavascriptWithResponse?.({
+          script:
+            "var c=document.createElement('div');c.setAttribute('data-preview-viewport','selftest-tab');" +
+            "c.style.cssText='position:fixed;left:40px;top:40px;width:400px;height:300px';" +
+            "var w=document.createElement('webview');w.setAttribute('src','about:blank');" +
+            "w.style.cssText='width:100%;height:100%';c.appendChild(w);document.body.appendChild(c);" +
+            "return 'injected'",
+        })
+        .then((result) => log(`preview selftest inject: ${String(result)}`))
+        .catch((error: unknown) => log(`preview selftest inject failed: ${String(error)}`));
+    }, 12000);
+    setTimeout(() => {
+      log(`preview selftest tab count: ${previewTabCount()}`);
+    }, 16000);
+  }
 };
 
 const spawnServer = () => {

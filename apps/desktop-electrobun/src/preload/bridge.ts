@@ -16,6 +16,7 @@
 // the client reads.
 import { Electroview } from "electrobun/view";
 import type { BridgeRPC } from "../shared/bridgeSchema.ts";
+import { installWebviewPolyfill } from "./webviewPolyfill.ts";
 
 type EventListener = (payload: never) => void;
 const listenersByEvent = new Map<string, Set<EventListener>>();
@@ -223,3 +224,5 @@ const bridge: Record<string, unknown> = {
 };
 
 (window as unknown as { desktopBridge: unknown }).desktopBridge = bridge;
+
+installWebviewPolyfill(bridgeRequest);
