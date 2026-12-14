@@ -173,13 +173,20 @@ var os = require("node:os");
 // once per binary version: the extraction is content-keyed and persists.
 function provision() {
   var base = path.join(path.dirname(process.execPath), "island-deps");
+  // two extraction roots: the shared cache (absolute-libnode builds) and the
+  // beside-the-executable pack (--libnode=beside), whose modules/ dir is the
+  // extraction target there.
+  // candidate node_modules dirs: cache-root entries are per-hash dirs that
+  // each hold a node_modules; the beside pack holds node_modules directly.
+  var nmCandidates = [path.join(process.execPath + ".libnode", "modules", "node_modules")];
   var cacheRoot = path.join(os.homedir(), ".cache", "scriptc", "node-islands");
-  var hashes;
   try {
-    hashes = fs.readdirSync(cacheRoot);
-  } catch (e) {
-    return;
-  }
+    var entries = fs.readdirSync(cacheRoot);
+    for (var e2 = 0; e2 < entries.length; e2++) {
+      nmCandidates.push(path.join(cacheRoot, entries[e2], "node_modules"));
+    }
+  } catch (e) {}
+  var hashes = nmCandidates;
   // no statSync().isDirectory(): it has no scriptc lowering in the native
   // entry — cpSync failure covers the missing-source case already.
   var copyIfMissing = function (src, dest) {
@@ -190,7 +197,7 @@ function provision() {
     } catch (e) {}
   };
   for (var h = 0; h < hashes.length; h++) {
-    var nm = path.join(cacheRoot, hashes[h], "node_modules");
+    var nm = hashes[h];
     if (!fs.existsSync(path.join(nm, "t3-server", "package.json"))) continue;
     copyIfMissing(path.join(base, "undici"), path.join(nm, "undici"));
     copyIfMissing(path.join(base, "client"), path.join(nm, "t3-server", "client"));
@@ -268,6 +275,10 @@ run(
     "build",
     NodePath.join(stageDir, "entry.cjs"),
     `--optimization=${process.env.SCRIPTC_OPTIMIZATION ?? "dev"}`,
+    // record the libnode pack as beside-the-executable (the compiler copies
+    // it there) so the shipped binary is self-contained — the default records
+    // the build host's own install path, which exists nowhere else.
+    `--libnode=${process.env.SCRIPTC_LIBNODE_MODE ?? "beside"}`,
     "-o",
     out,
   ],
