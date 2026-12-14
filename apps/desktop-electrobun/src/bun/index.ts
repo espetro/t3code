@@ -16,10 +16,23 @@ import "./desktopServices.ts";
 // dev builds load the bun process from the source tree while the copied
 // binaries land in the bundle resources; packaged builds are the reverse.
 // Probe both rather than assume the layout.
+// __dirname is baked as the compile-time source path when hutch bundles the
+// bun process, so resolution has to anchor on runtime values: the executable
+// and the script argument. Probe every base × layout combination rather than
+// assume one — dev, stable self-extracted, and packaged layouts all differ.
+const anchorDirs = [
+  process.argv[1] === undefined ? undefined : path.dirname(process.argv[1]),
+  path.dirname(process.execPath),
+  __dirname,
+].filter((dir): dir is string => typeof dir === "string");
 const SERVER_BIN_CANDIDATES = [
   process.env.T3_SERVER_BIN,
-  path.join(__dirname, "..", "..", "bin", "t3-island"),
-  path.join(__dirname, "..", "bin", "t3-island"),
+  ...anchorDirs.flatMap((dir) => [
+    path.join(dir, "t3-island"),
+    path.join(dir, "..", "bin", "t3-island"),
+    path.join(dir, "..", "..", "bin", "t3-island"),
+    path.join(dir, "..", "Resources", "app", "bin", "t3-island"),
+  ]),
   path.join(__dirname, "..", "..", "..", "server", "dist", "t3-island"),
 ].filter((candidate): candidate is string => typeof candidate === "string");
 const SERVER_BIN =
@@ -53,8 +66,12 @@ registerBridgeEmitter((event, payload) => {
 // staged beside the binaries by the build copy step.
 const loadPreloadDataUrl = (): string | null => {
   const candidates = [
-    path.join(__dirname, "..", "..", "bin", "bridge-preload.js"),
-    path.join(__dirname, "..", "bin", "bridge-preload.js"),
+    ...anchorDirs.flatMap((dir) => [
+      path.join(dir, "bridge-preload.js"),
+      path.join(dir, "..", "bin", "bridge-preload.js"),
+      path.join(dir, "..", "..", "bin", "bridge-preload.js"),
+      path.join(dir, "..", "Resources", "app", "bin", "bridge-preload.js"),
+    ]),
     path.join(__dirname, "..", "..", "dist-preload", "bridge.js"),
   ];
   for (const candidate of candidates) {
