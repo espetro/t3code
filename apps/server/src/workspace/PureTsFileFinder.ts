@@ -63,14 +63,9 @@ function errResult(error: string): ResultErr {
 
 interface ParsedQuery {
   path: string;
-  location?: {
-    type: "line";
-    line: number;
-  } | {
-    type: "position";
-    line: number;
-    col: number;
-  };
+  // The runtime shape is fff's Location; declared unknown because scriptc
+  // cannot represent record unions.
+  location?: unknown;
 }
 
 // "file.ts:42" and "file.ts:42:10" carry a location suffix the search itself
@@ -159,7 +154,9 @@ export class PureTsFileFinder {
   private scanPromise: Promise<void>;
   private scanGeneration = 0;
   private destroyed = false;
-  private watchers: Array<NodeFS.FSWatcher> = [];
+  // Close-thunks rather than watcher objects: arrays of method-bearing
+  // interface types do not lower in scriptc, plain function arrays do.
+  private watchClosers: Array<() => void> = [];
   private subscribers = new Set<WatchBatchCallback>();
   private pendingEvents = new Map<string, WatchEventShape>();
   private flushScheduled = false;
@@ -288,7 +285,7 @@ export class PureTsFileFinder {
   private startWatching(): void {
     if (this.destroyed) return;
     const watchDir = (absDir: string, relDir: string): void => {
-      let watcher: NodeFS.FSWatcher;
+      let watcher: ReturnType<typeof NodeFS.watch>;
       try {
         watcher = NodeFS.watch(absDir, (eventType, filename) => {
           if (!filename) return;
@@ -297,8 +294,8 @@ export class PureTsFileFinder {
           if (eventType === "rename") {
             NodeFSP.stat(abs).then(
               (stat) => {
-                this.noteEvent(rel, stat.isDirectory() ? "created" : "created", abs);
-                this.applyUpsert(rel, abs, stat);
+                this.noteEvent(rel, "created", abs);
+                this.applyUpsert(rel, stat.isDirectory());
               },
               () => {
                 this.noteEvent(rel, "removed", abs);
@@ -313,7 +310,9 @@ export class PureTsFileFinder {
         return; // unwatcheable directory: events are best-effort
       }
       watcher.on("error", () => {});
-      this.watchers.push(watcher);
+      this.watchClosers.push(() => {
+        watcher.close();
+      });
     };
 
     // Watch every indexed directory; the walk already ran, so reuse its shape.
@@ -343,8 +342,8 @@ export class PureTsFileFinder {
     }, 50);
   }
 
-  private applyUpsert(rel: string, abs: string, stat: { isDirectory(): boolean }): void {
-    if (stat.isDirectory()) {
+  private applyUpsert(rel: string, isDirectory: boolean): void {
+    if (isDirectory) {
       const key = `${rel}/`;
       if (!this.dirs.some((dir) => dir.relativePath === key)) {
         this.dirs.push({ relativePath: key, dirName: `${rel.split("/").pop()}/` });
@@ -359,7 +358,6 @@ export class PureTsFileFinder {
         modified: 0,
       });
     }
-    void abs;
   }
 
   private applyRemove(rel: string): void {
@@ -549,7 +547,7 @@ export class PureTsFileFinder {
             let match: RegExpExecArray | null;
             while ((match = regex.exec(line)) !== null) {
               ranges.push([match.index, match.index + match[0].length]);
-              if (match[0] === "") regex.lastIndex += 1;
+              if (match[0] === "") regex.lastIndex = regex.lastIndex + 1;
             }
           } else if (literalNeedle !== undefined) {
             const haystack = literalInsensitive ? line.toLowerCase() : line;
@@ -601,14 +599,14 @@ export class PureTsFileFinder {
 
   destroy(): void {
     this.destroyed = true;
-    for (const watcher of this.watchers) {
+    for (const close of this.watchClosers) {
       try {
-        watcher.close();
+        close();
       } catch {
         // already closed
       }
     }
-    this.watchers = [];
+    this.watchClosers = [];
     this.subscribers.clear();
   }
 
@@ -633,8 +631,16 @@ export class PureTsFileFinder {
     return penalty - bonus;
   }
 
-  private page<T>(ranked: Array<{ penalty: number; value: T }>, pageIndex: number, pageSize: number) {
-    ranked.sort((a, b) => a.penalty - b.penalty || (a.value as never as string).length - (b.value as never as string).length);
+  private pageFiles(ranked: Array<{ penalty: number; value: FileEntry }>, pageIndex: number, pageSize: number) {
+    ranked.sort((a, b) =>
+      a.penalty - b.penalty || a.value.relativePath.length - b.value.relativePath.length);
+    const start = pageIndex * pageSize;
+    return ranked.slice(start, start + pageSize).map((entry) => entry.value);
+  }
+
+  private pageDirs(ranked: Array<{ penalty: number; value: DirEntry }>, pageIndex: number, pageSize: number) {
+    ranked.sort((a, b) =>
+      a.penalty - b.penalty || a.value.relativePath.length - b.value.relativePath.length);
     const start = pageIndex * pageSize;
     return ranked.slice(start, start + pageSize).map((entry) => entry.value);
   }
@@ -656,7 +662,9 @@ export class PureTsFileFinder {
     scores: Array<never>;
     totalMatched: number;
     totalFiles: number;
-    location?: ParsedQuery["location"];
+    // scriptc cannot represent record unions, so the declared type widens;
+    // the runtime shape is fff's Location exactly.
+    location?: unknown;
   }>> {
     try {
       await this.scanPromise;
@@ -671,7 +679,7 @@ export class PureTsFileFinder {
         if (penalty !== null) ranked.push({ penalty, value: file });
       }
       const totalMatched = ranked.length;
-      const items = this.page(ranked, pageIndex, pageSize).map((file) => ({
+      const items = this.pageFiles(ranked, pageIndex, pageSize).map((file) => ({
         relativePath: file.relativePath,
         fileName: file.fileName,
         size: file.size,
@@ -681,13 +689,17 @@ export class PureTsFileFinder {
         totalFrecencyScore: 0,
         gitStatus: "clean",
       }));
-      return okResult({
-        items,
-        scores: [],
-        totalMatched,
-        totalFiles: this.files.length,
-        ...(location !== undefined ? { location } : {}),
-      });
+      // Conditional spreads make a literal union-shaped, which scriptc cannot
+      // represent in the Result union; the key is always present instead.
+      const out: {
+        items: typeof items;
+        scores: Array<never>;
+        totalMatched: number;
+        totalFiles: number;
+        location: unknown;
+      } = { items, scores: [], totalMatched, totalFiles: this.files.length, location: null };
+      if (location !== undefined) out.location = location;
+      return okResult(out);
     } catch (error) {
       return errResult(`fileSearchAsync failed: ${String(error)}`);
     }
@@ -720,7 +732,7 @@ export class PureTsFileFinder {
         ranked.unshift({ penalty: -1, value: { relativePath: "", dirName: "" } });
       }
       const totalMatched = query === "" ? ranked.length : ranked.length;
-      const items = this.page(ranked, pageIndex, pageSize).map((dir) => ({
+      const items = this.pageDirs(ranked, pageIndex, pageSize).map((dir) => ({
         relativePath: dir.relativePath,
         dirName: dir.dirName,
         maxAccessFrecency: 0,
@@ -743,7 +755,7 @@ export class PureTsFileFinder {
     totalMatched: number;
     totalFiles: number;
     totalDirs: number;
-    location?: ParsedQuery["location"];
+    location?: unknown;
   }>> {
     try {
       await this.scanPromise;
@@ -783,14 +795,23 @@ export class PureTsFileFinder {
           item: { relativePath: dir.relativePath, dirName: dir.dirName, maxAccessFrecency: 0 },
         };
       });
-      return okResult({
+      const out: {
+        items: typeof items;
+        scores: Array<never>;
+        totalMatched: number;
+        totalFiles: number;
+        totalDirs: number;
+        location: unknown;
+      } = {
         items,
         scores: [],
         totalMatched: ranked.length,
         totalFiles: this.files.length,
         totalDirs: this.dirs.length,
-        ...(location !== undefined ? { location } : {}),
-      });
+        location: null,
+      };
+      if (location !== undefined) out.location = location;
+      return okResult(out);
     } catch (error) {
       return errResult(`mixedSearchAsync failed: ${String(error)}`);
     }
