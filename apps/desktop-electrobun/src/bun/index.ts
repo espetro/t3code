@@ -47,6 +47,10 @@ const createWindow = (url: string) => {
     frame: { width: 1440, height: 900, x: 120, y: 80 },
     preload: "views://preload/bridge.js",
     rpc: bridgeRpc,
+    // sandboxed webviews get no RPC channel at all in electrobun; the
+    // localhost server is trusted first-party content, so the bridge window
+    // runs unsandboxed — same trust posture as the Electron shell.
+    sandbox: false,
   });
 };
 
