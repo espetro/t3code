@@ -21,6 +21,8 @@ interface PreviewTab {
   view: BrowserView;
   webContentsId: number;
   url: string;
+  title: string;
+  loading: boolean;
   zoomFactor: number;
   shown: boolean;
   rect: { x: number; y: number; width: number; height: number };
@@ -73,12 +75,15 @@ const createView = (tabId: string, rect: PreviewTab["rect"], url: string | null)
     view,
     webContentsId: nextWebContentsId++,
     url: url ?? "about:blank",
+    title: url ?? "",
+    loading: url !== null && url !== "about:blank",
     zoomFactor: 1,
     shown: true,
     rect: { ...rect },
     audioMuted: false,
   };
   tabs.set(tabId, tab);
+  wireTabEvents(tabId, tab);
   return tab;
 };
 
@@ -136,7 +141,10 @@ registerBridgeMethods({
     const [tabId, url] = params as [string, string];
     const tab = requireTab(tabId);
     tab.url = url;
+    tab.title = url;
+    tab.loading = true;
     tab.view.loadURL(url);
+    publishState(String((params as [string, string])[0]), tab);
     return null;
   },
   "preview.goBack": (params) => {
@@ -230,12 +238,65 @@ registerBridgeMethods({
 });
 
 // Navigation events from child webviews flow through electrobun's event
-// emitter; re-publish them as bridge events so the renderer's preview chrome
-// (URL bar, loading spinner) stays in sync. Title/favicon events don't exist
-// in electrobun's webview event set — the chrome falls back to the URL.
-export const wirePreviewEvents = () => {
-  // events are wired per-view inside createView once the event subscription
-  // shape is confirmed against the runtime; parked as a follow-up because the
-  // emitter API is keyed by webview id and needs a live view to test.
-  void emitBridgeEvent;
+// emitter keyed by webview id; republished as contract-shaped
+// DesktopPreviewTabState bridge events so the preview chrome (URL bar,
+// loading spinner, back/forward enablement) stays in sync. Title and favicon
+// events don't exist in electrobun's webview event set — the title falls
+// back to the URL, matching what the chrome renders for titleless pages.
+import electrobunEventEmitter from "../../.hutch/devkit/api/sdks/main/events/eventEmitter.ts";
+
+const publishState = (tabId: string, tab: PreviewTab) => {
+  let canGoBack = false;
+  let canGoForward = false;
+  try {
+    canGoBack = ffi.request.webviewCanGoBack({ id: tab.view.id }) as boolean;
+    canGoForward = ffi.request.webviewCanGoForward({ id: tab.view.id }) as boolean;
+  } catch {
+    // view already gone — the close path publishes final state separately
+  }
+  const navStatus = tab.loading
+    ? { kind: "Loading", url: tab.url, title: tab.title }
+    : { kind: "Success", url: tab.url, title: tab.title };
+  emitBridgeEvent("preview-state-change", {
+    tabId,
+    state: {
+      tabId,
+      webContentsId: tab.webContentsId,
+      navStatus,
+      canGoBack,
+      canGoForward,
+      zoomFactor: tab.zoomFactor,
+      pictureInPicture: false,
+      colorScheme: "system",
+      audioMuted: tab.audioMuted,
+      audible: false,
+      controller: "none",
+      capturing: false,
+      viewerSize: null,
+      updatedAt: new Date().toISOString(),
+    },
+  });
+};
+
+const wireTabEvents = (tabId: string, tab: PreviewTab) => {
+  const id = tab.view.id;
+  const onNavigate = (event: { data?: { detail?: unknown } }) => {
+    const detail = event.data?.detail;
+    if (typeof detail === "string" && detail.length > 0) {
+      tab.url = detail;
+      tab.title = detail;
+    }
+    tab.loading = false;
+    publishState(tabId, tab);
+  };
+  electrobunEventEmitter.on(`did-navigate-${id}`, onNavigate);
+  electrobunEventEmitter.on(`did-navigate-in-page-${id}`, onNavigate);
+  electrobunEventEmitter.on(`will-navigate-${id}`, (event: { data?: { detail?: unknown } }) => {
+    const detail = event.data?.detail;
+    if (typeof detail === "string" && detail.length > 0) {
+      tab.url = detail;
+    }
+    tab.loading = true;
+    publishState(tabId, tab);
+  });
 };

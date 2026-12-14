@@ -213,12 +213,46 @@ const bridge: Record<string, unknown> = {
     transcribe: (input: unknown) => bridgeRequest("appleSpeech.transcribe", input),
   },
   preview: new Proxy(
-    {},
+    {
+      // listener registrations are subscriptions, not requests — the shell
+      // pushes these over the event channel.
+      // the contract listener takes (tabId, state) as two arguments; the
+      // wire payload carries both in one object and is spread here.
+      onStateChange: (listener: (tabId: string, state: unknown) => void) =>
+        subscribe("preview-state-change", ((payload: { tabId: string; state: unknown }) =>
+          listener(payload.tabId, payload.state)) as unknown as BridgeEventListener),
+      onPointerEvent: (listener: BridgeEventListener) =>
+        subscribe("preview-pointer-event", listener),
+      onOpenLink: (listener: BridgeEventListener) =>
+        subscribe("preview-open-link", listener),
+      onFindResult: (listener: BridgeEventListener) =>
+        subscribe("preview-find-result", listener),
+      onTunnelAccessRequest: (listener: BridgeEventListener) =>
+        subscribe("preview-tunnel-access-request", listener),
+      onPortForwards: (listener: BridgeEventListener) =>
+        subscribe("preview-port-forwards", listener),
+      pictureInPicture: {
+        close: (tabId: string) => bridgeRequest("preview.pictureInPicture.close", tabId),
+      },
+      recording: {
+        onInput: (listener: BridgeEventListener) =>
+          subscribe("preview-recording-input", listener),
+        startScreencast: (tabId: string) => bridgeRequest("preview.recording.startScreencast", tabId),
+        stopScreencast: (tabId: string) => bridgeRequest("preview.recording.stopScreencast", tabId),
+        save: (...args: unknown[]) => bridgeRequest("preview.recording.save", args),
+      },
+      annotationVoice: {
+        onEvent: (listener: BridgeEventListener) =>
+          subscribe("preview-annotation-voice", listener),
+        update: (state: unknown) => bridgeRequest("preview.annotationVoice.update", state),
+      },
+    },
     {
       get:
-        (_target, method) =>
-        (...args: unknown[]) =>
-          bridgeRequest(`preview.${String(method)}`, args.length === 1 ? args[0] : args),
+        (target, method) =>
+        (target as Record<string | symbol, unknown>)[method] ??
+        ((...args: unknown[]) =>
+          bridgeRequest(`preview.${String(method)}`, args.length === 1 ? args[0] : args)),
     },
   ),
 };
