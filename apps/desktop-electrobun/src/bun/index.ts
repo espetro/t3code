@@ -1,13 +1,15 @@
-import { BrowserWindow } from "electrobun/main";
+import Electrobun, { BrowserWindow, BrowserView } from "electrobun/main";
 import { spawn, type ChildProcess } from "node:child_process";
 import * as path from "node:path";
 import * as fs from "node:fs";
+import { dispatchBridgeRequest, registerBridgeEmitter } from "./rpcDispatcher.ts";
+import "./shellServices.ts";
 
 // Electrobun desktop shell for t3code: window + webview + lifecycle over the
 // scriptc island server. The server binary ships beside the shell; the shell
 // spawns it, reads the pairing URL off its stdout, and points the webview at
 // it. This is the vertical slice — the 93-method desktopBridge parity surface
-// lands incrementally behind it.
+// lands incrementally behind the RPC dispatcher.
 const SERVER_BIN = process.env.T3_SERVER_BIN ?? path.join(__dirname, "..", "..", "bin", "t3-island");
 const SERVER_ARGS = process.env.T3_SERVER_ARGS?.split(" ") ?? ["serve", "--port", "0"];
 const FALLBACK_URL = process.env.T3_PAIR_URL;
@@ -18,6 +20,23 @@ let server: ChildProcess | null = null;
 let pairUrl: string | null = FALLBACK_URL ?? null;
 let windowCreated = false;
 
+const bridgeRpc = BrowserView.defineRPC({
+  maxRequestTime: 30000,
+  handlers: {
+    requests: {
+      desktopBridge: ({ method, params }: { method: string; params: unknown }) =>
+        dispatchBridgeRequest(method, params),
+    },
+  },
+});
+
+registerBridgeEmitter((event, payload) => {
+  // electrobun push messages reach the view through the rpc instance; the
+  // exact send name is fixed when the first service emits in anger.
+  void event;
+  void payload;
+});
+
 const createWindow = (url: string) => {
   if (windowCreated) return;
   windowCreated = true;
@@ -26,6 +45,8 @@ const createWindow = (url: string) => {
     title: "T3 Code",
     url,
     frame: { width: 1440, height: 900, x: 120, y: 80 },
+    preload: "views://preload/bridge.js",
+    rpc: bridgeRpc,
   });
 };
 
@@ -72,3 +93,5 @@ process.on("exit", () => {
 });
 process.on("SIGINT", () => process.exit(0));
 process.on("SIGTERM", () => process.exit(0));
+
+void Electrobun;

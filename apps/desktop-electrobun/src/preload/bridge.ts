@@ -1,0 +1,209 @@
+// Injected into the webview at document start (electrobun preload user-script).
+// Defines window.desktopBridge — the exact surface the Electron preload
+// exposes — by forwarding every call over the electrobun RPC channel to the
+// bun process, where rpcDispatcher routes it to the ported service. Methods
+// are generated generically so the plumbing is written once; the parity work
+// is entirely in the service implementations behind the dispatcher.
+//
+// Events (main→renderer pushes in Electron) work the other way: the service
+// emits over RPC, the preload dispatches to registered listeners. Listeners
+// return an unsubscribe function exactly like the Electron bridge.
+
+declare const electrobunWebviewBridge: {
+  request: (method: string, params: unknown) => Promise<unknown>;
+  onMessage: (listener: (message: unknown) => void) => void;
+};
+
+interface BridgeEventListener {
+  (payload: never): void;
+}
+
+const bridgeRequest = (method: string, params: unknown): Promise<unknown> =>
+  electrobunWebviewBridge.request(`desktopBridge.${method}`, params);
+
+const listenersByEvent = new Map<string, Set<BridgeEventListener>>();
+
+const subscribe = (event: string, listener: BridgeEventListener) => {
+  let listeners = listenersByEvent.get(event);
+  if (listeners === undefined) {
+    listeners = new Set();
+    listenersByEvent.set(event, listeners);
+    // lazy-register the event stream with the host on first subscriber
+    void bridgeRequest("subscribe", { event });
+  }
+  listeners.add(listener);
+  return () => {
+    listeners?.delete(listener);
+  };
+};
+
+electrobunWebviewBridge.onMessage((message) => {
+  if (typeof message !== "object" || message === null) return;
+  const { event, payload } = message as { event?: unknown; payload?: unknown };
+  if (typeof event !== "string") return;
+  const listeners = listenersByEvent.get(event);
+  if (listeners === undefined) return;
+  for (const listener of listeners) {
+    try {
+      listener(payload as never);
+    } catch (error) {
+      console.error("desktopBridge listener error", error);
+    }
+  }
+});
+
+// Value semantics mirroring the Electron preload: synchronous constant reads
+// are baked at injection time by the host process through the handshakes
+// below; everything else is a forwarded request.
+const clientPlatform = navigator.userAgent.includes("Mac")
+  ? "darwin"
+  : navigator.userAgent.includes("Windows")
+    ? "win32"
+    : "linux";
+
+const syncDefaults = {
+  isCustomFrontend: false,
+  getPrimaryPasteEnabled: true,
+  getLocalEnvironmentEnabled: true,
+  getWindowFullscreenState: false,
+  getWindowZoomFactor: 1,
+};
+
+const invokeMethods = [
+  "restoreBundledFrontend",
+  "chooseCustomFrontend",
+  "getDatabaseMigrationProgress",
+  "restartAudioService",
+  "setNotificationBadge",
+  "revealWindow",
+  "allowThreadPopout",
+  "revealThreadPopout",
+  "getLocalEnvironmentBearerToken",
+  "setLocalEnvironmentEnabled",
+  "getHostEnvironmentId",
+  "getClientSettings",
+  "setClientSettings",
+  "requestSnapShotPermissions",
+  "getSnapShotState",
+  "setupSnapShot",
+  "previewSnapShotConfig",
+  "applySnapShotConfig",
+  "checkSnapShotShortcut",
+  "setSnapShotShortcutSuppressed",
+  "listPendingSnapShots",
+  "readSnapShot",
+  "setSnapShotAnimationDestination",
+  "dismissSnapShotAnimation",
+  "acknowledgeSnapShot",
+  "getConnectionCatalog",
+  "setConnectionCatalog",
+  "discoverSshHosts",
+  "resolveSshHost",
+  "ensureSshEnvironment",
+  "releaseSshTunnelClaim",
+  "disconnectSshEnvironment",
+  "fetchSshEnvironmentDescriptor",
+  "bootstrapSshBearerSession",
+  "fetchSshSessionState",
+  "resolveSshPasswordPrompt",
+  "getServerExposureState",
+  "setServerExposureMode",
+  "setTailscaleServeEnabled",
+  "getAdvertisedEndpoints",
+  "getWslState",
+  "setWslBackendEnabled",
+  "setWslDistro",
+  "setWslOnly",
+  "pickFolder",
+  "toLocalBackendPath",
+  "pickProjectFavicon",
+  "pickThemeFiles",
+  "setTheme",
+  "showContextMenu",
+  "receiveProviderAuthCallback",
+  "cancelProviderAuthCallback",
+  "startFileDrag",
+  "openExternal",
+  "readMedia",
+  "writeClipboardPng",
+  "checkSystemPermission",
+  "openSystemSettings",
+  "probeRemoteEditors",
+  "pasteAsText",
+  "getUpdateState",
+  "setUpdateChannel",
+  "checkForUpdate",
+  "downloadUpdate",
+  "installUpdate",
+] as const;
+
+const eventSubscriptions: Record<string, string> = {
+  onNotificationBadgeClear: "notification-badge-clear",
+  onTrackpadScrollBegin: "trackpad-scroll-begin",
+  onTrackpadScrollEnd: "trackpad-scroll-end",
+  onSshPasswordPrompt: "ssh-password-prompt",
+  onSshPasswordPromptSettled: "ssh-password-prompt-settled",
+  onMenuAction: "menu-action",
+  onSnapShotEvent: "snap-shot-event",
+  onQuitShortcut: "quit-shortcut",
+  onWindowFullscreenStateChange: "window-fullscreen-state",
+  onUpdateState: "update-state",
+};
+
+const bridge: Record<string, unknown> = {
+  connectConfig: null,
+  getClientPlatform: () => clientPlatform,
+  getAppBranding: () => null,
+  getRelayTelemetryEnabled: () => null,
+  getSystemLocale: () => navigator.language ?? null,
+  getPreferredSystemLanguages: () => navigator.languages ?? [],
+  getLocalEnvironmentBootstraps: () => [],
+  getPathForFile: (file: File) => (file as File & { path?: string }).path ?? "",
+  ...Object.fromEntries(
+    Object.entries(syncDefaults).map(([name, value]) => [name, () => value]),
+  ),
+  ...Object.fromEntries(
+    invokeMethods.map((name) => [
+      name,
+      (...args: unknown[]) =>
+        bridgeRequest(name, args.length === 1 ? args[0] : args),
+    ]),
+  ),
+  ...Object.fromEntries(
+    Object.entries(eventSubscriptions).map(([name, event]) => [
+      name,
+      (listener: BridgeEventListener) => subscribe(event, listener),
+    ]),
+  ),
+  cliCommand: {
+    getState: () => bridgeRequest("cliCommand.getState", undefined),
+    install: () => bridgeRequest("cliCommand.install", undefined),
+    uninstall: () => bridgeRequest("cliCommand.uninstall", undefined),
+    addToPath: () => bridgeRequest("cliCommand.addToPath", undefined),
+  },
+  webLinks: {
+    setReady: (ready: boolean) => bridgeRequest("webLinks.setReady", ready),
+    onOpen: (listener: BridgeEventListener) => subscribe("web-link-open", listener),
+  },
+  appActivation: {
+    setReady: (ready: boolean) => bridgeRequest("appActivation.setReady", ready),
+    complete: (response: unknown) => bridgeRequest("appActivation.complete", response),
+    onRequest: (listener: BridgeEventListener) => subscribe("app-activation-request", listener),
+  },
+  appleSpeech: {
+    supportedLocales: () => bridgeRequest("appleSpeech.supportedLocales", undefined),
+    prepare: (locale: string) => bridgeRequest("appleSpeech.prepare", locale),
+    transcribe: (input: unknown) => bridgeRequest("appleSpeech.transcribe", input),
+  },
+  preview: new Proxy(
+    {},
+    {
+      get:
+        (_target, method) =>
+        (...args: unknown[]) =>
+          bridgeRequest(`preview.${String(method)}`, args.length === 1 ? args[0] : args),
+    },
+  ),
+};
+
+(window as unknown as { desktopBridge: unknown }).desktopBridge = bridge;
