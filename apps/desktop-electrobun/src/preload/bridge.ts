@@ -9,19 +9,50 @@
 // emits over RPC, the preload dispatches to registered listeners. Listeners
 // return an unsubscribe function exactly like the Electron bridge.
 
-declare const electrobunWebviewBridge: {
-  request: (method: string, params: unknown) => Promise<unknown>;
-  onMessage: (listener: (message: unknown) => void) => void;
+// The transport is electrobun's own encrypted socket RPC: this file is
+// bundled with the Electroview client (scripts/build-preload.mjs) and the
+// bundle is injected as a data-URL preload, so it runs after electrobun's
+// built-in preload has published the socket port/token/encryption globals
+// the client reads.
+import { Electroview } from "electrobun/view";
+import type { BridgeRPC } from "../shared/bridgeSchema.ts";
+
+type EventListener = (payload: never) => void;
+const listenersByEvent = new Map<string, Set<EventListener>>();
+
+const dispatchEvent = (event: string, payload: unknown) => {
+  const listeners = listenersByEvent.get(event);
+  if (listeners === undefined) return;
+  for (const listener of listeners) {
+    try {
+      listener(payload as never);
+    } catch (error) {
+      console.error("desktopBridge listener error", error);
+    }
+  }
 };
+
+const rpc = Electroview.defineRPC<BridgeRPC>({
+  maxRequestTime: 30000,
+  handlers: {
+    requests: {},
+    messages: {
+      desktopBridgeEvent: ({ event, payload }: { event: string; payload: unknown }) => {
+        dispatchEvent(event, payload);
+      },
+    },
+  },
+});
+
+const electrobun = new Electroview({ rpc });
+console.log("[t3-bridge] preload alive");
+
+const bridgeRequest = (method: string, params: unknown): Promise<unknown> =>
+  electrobun.rpc!.request.desktopBridge({ method, params }) as Promise<unknown>;
 
 interface BridgeEventListener {
   (payload: never): void;
 }
-
-const bridgeRequest = (method: string, params: unknown): Promise<unknown> =>
-  electrobunWebviewBridge.request(`desktopBridge.${method}`, params);
-
-const listenersByEvent = new Map<string, Set<BridgeEventListener>>();
 
 const subscribe = (event: string, listener: BridgeEventListener) => {
   let listeners = listenersByEvent.get(event);
@@ -36,21 +67,6 @@ const subscribe = (event: string, listener: BridgeEventListener) => {
     listeners?.delete(listener);
   };
 };
-
-electrobunWebviewBridge.onMessage((message) => {
-  if (typeof message !== "object" || message === null) return;
-  const { event, payload } = message as { event?: unknown; payload?: unknown };
-  if (typeof event !== "string") return;
-  const listeners = listenersByEvent.get(event);
-  if (listeners === undefined) return;
-  for (const listener of listeners) {
-    try {
-      listener(payload as never);
-    } catch (error) {
-      console.error("desktopBridge listener error", error);
-    }
-  }
-});
 
 // Value semantics mirroring the Electron preload: synchronous constant reads
 // are baked at injection time by the host process through the handshakes

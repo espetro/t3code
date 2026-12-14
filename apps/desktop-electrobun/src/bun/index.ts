@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import { dispatchBridgeRequest, registerBridgeEmitter } from "./rpcDispatcher.ts";
+import type { BridgeRPC } from "../shared/bridgeSchema.ts";
 import "./shellServices.ts";
 
 // Electrobun desktop shell for t3code: window + webview + lifecycle over the
@@ -30,38 +31,77 @@ let server: ChildProcess | null = null;
 let pairUrl: string | null = FALLBACK_URL ?? null;
 let windowCreated = false;
 
-const bridgeRpc = BrowserView.defineRPC({
+const bridgeRpc = BrowserView.defineRPC<BridgeRPC>({
   maxRequestTime: 30000,
   handlers: {
     requests: {
-      desktopBridge: ({ method, params }: { method: string; params: unknown }) =>
-        dispatchBridgeRequest(method, params),
+      desktopBridge: ({ method, params }) => dispatchBridgeRequest(method, params),
     },
+    messages: {},
   },
 });
 
+let activeWindow: BrowserWindow | null = null;
+
 registerBridgeEmitter((event, payload) => {
-  // electrobun push messages reach the view through the rpc instance; the
-  // exact send name is fixed when the first service emits in anger.
-  void event;
-  void payload;
+  activeWindow?.webview.rpc?.send.desktopBridgeEvent({ event, payload });
 });
+
+// electrobun takes the preload as inline JavaScript; the bundled bridge is
+// staged beside the binaries by the build copy step.
+const loadPreloadDataUrl = (): string | null => {
+  const candidates = [
+    path.join(__dirname, "..", "..", "bin", "bridge-preload.js"),
+    path.join(__dirname, "..", "bin", "bridge-preload.js"),
+    path.join(__dirname, "..", "..", "dist-preload", "bridge.js"),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      const source = fs.readFileSync(candidate, "utf8");
+      return `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
+    }
+  }
+  log("preload bundle missing — desktopBridge will be absent in the webview");
+  return null;
+};
+
+const preloadDataUrl = loadPreloadDataUrl();
+
+// runtime verification aid: after the page settles, ask the webview whether
+// the injected bridge exists. evaluateJavascriptWithResponse is a built-in
+// handler every electrobun view exposes.
+const probeBridge = () => {
+  setTimeout(() => {
+    void (activeWindow?.webview.rpc?.request as Record<string, unknown> | undefined)
+      ?.evaluateJavascriptWithResponse;
+    const request = activeWindow?.webview.rpc?.request as
+      | { evaluateJavascriptWithResponse?: (args: { script: string }) => Promise<unknown> }
+      | undefined;
+    void request
+      ?.evaluateJavascriptWithResponse?.({
+        script: "typeof window.desktopBridge + ':' + Object.keys(window.desktopBridge ?? {}).length",
+      })
+      .then((result) => log(`desktopBridge probe: ${String(result)}`))
+      .catch((error: unknown) => log(`desktopBridge probe failed: ${String(error)}`));
+  }, 8000);
+};
 
 const createWindow = (url: string) => {
   if (windowCreated) return;
   windowCreated = true;
   log(`opening ${url}`);
-  new BrowserWindow({
+  activeWindow = new BrowserWindow({
     title: "T3 Code",
     url,
     frame: { width: 1440, height: 900, x: 120, y: 80 },
-    preload: "views://preload/bridge.js",
+    preload: preloadDataUrl ?? undefined,
     rpc: bridgeRpc,
     // sandboxed webviews get no RPC channel at all in electrobun; the
     // localhost server is trusted first-party content, so the bridge window
     // runs unsandboxed — same trust posture as the Electron shell.
     sandbox: false,
   });
+  probeBridge();
 };
 
 const spawnServer = () => {
