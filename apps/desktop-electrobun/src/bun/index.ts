@@ -1,0 +1,74 @@
+import { BrowserWindow } from "electrobun/main";
+import { spawn, type ChildProcess } from "node:child_process";
+import * as path from "node:path";
+import * as fs from "node:fs";
+
+// Electrobun desktop shell for t3code: window + webview + lifecycle over the
+// scriptc island server. The server binary ships beside the shell; the shell
+// spawns it, reads the pairing URL off its stdout, and points the webview at
+// it. This is the vertical slice — the 93-method desktopBridge parity surface
+// lands incrementally behind it.
+const SERVER_BIN = process.env.T3_SERVER_BIN ?? path.join(__dirname, "..", "..", "bin", "t3-island");
+const SERVER_ARGS = process.env.T3_SERVER_ARGS?.split(" ") ?? ["serve", "--port", "0"];
+const FALLBACK_URL = process.env.T3_PAIR_URL;
+
+const log = (message: string) => console.error(`[shell] ${message}`);
+
+let server: ChildProcess | null = null;
+let pairUrl: string | null = FALLBACK_URL ?? null;
+let windowCreated = false;
+
+const createWindow = (url: string) => {
+  if (windowCreated) return;
+  windowCreated = true;
+  log(`opening ${url}`);
+  new BrowserWindow({
+    title: "T3 Code",
+    url,
+    frame: { width: 1440, height: 900, x: 120, y: 80 },
+  });
+};
+
+const spawnServer = () => {
+  if (!fs.existsSync(SERVER_BIN)) {
+    log(`server binary missing at ${SERVER_BIN}`);
+    return;
+  }
+  log(`spawning ${SERVER_BIN} ${SERVER_ARGS.join(" ")}`);
+  server = spawn(SERVER_BIN, SERVER_ARGS, {
+    env: {
+      ...process.env,
+      T3_PTY_ADAPTER: process.env.T3_PTY_ADAPTER ?? "sidecar",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let buffer = "";
+  server.stdout?.on("data", (chunk) => {
+    buffer += String(chunk);
+    const match = buffer.match(/https?:\/\/[^\s'"]*\/pair#[^\s'"]+/);
+    if (match && pairUrl === null) {
+      pairUrl = match[0];
+      createWindow(pairUrl);
+    }
+  });
+  server.stderr?.on("data", (chunk) => {
+    // the server logs on stderr; mirror for shell diagnostics
+    process.stderr.write(chunk);
+  });
+  server.on("exit", (code) => {
+    log(`server exited with code ${code}`);
+    server = null;
+  });
+};
+
+if (pairUrl !== null) {
+  createWindow(pairUrl);
+} else {
+  spawnServer();
+}
+
+process.on("exit", () => {
+  if (server !== null) server.kill();
+});
+process.on("SIGINT", () => process.exit(0));
+process.on("SIGTERM", () => process.exit(0));

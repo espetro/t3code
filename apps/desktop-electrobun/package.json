@@ -1,0 +1,10 @@
+{
+  "name": "@t3code/desktop-electrobun",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Electrobun desktop shell for t3code over the scriptc island server",
+  "devDependencies": {
+    "@types/bun": "latest",
+    "electrobun": "^2.0.8"
+  }
+}
