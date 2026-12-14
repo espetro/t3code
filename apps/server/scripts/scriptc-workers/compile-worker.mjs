@@ -59,6 +59,13 @@ const patches = [
     /Object\.getOwnPropertyDescriptor\(Object\.getPrototypeOf\(Uint8Array\.prototype\),\s*"byteLength"\)/g,
     "undefined",
   ],
+  // namespace imports of compiled-statically packages must stay direct
+  // require() bindings: through the (identity-patched) __toESM wrapper the
+  // exports object becomes an opaque call result and every use trips SC1090.
+  [
+    /__toESM\((require\("(?:effect|@effect\/)[^"]*"\))(,\s*\d+)?\)/g,
+    "$1",
+  ],
 ];
 for (const [pattern, replacement] of patches) {
   const next = src.replace(pattern, replacement);
