@@ -51,7 +51,7 @@ const ensureLauncher = async () => {
     `export SCRIPTC_LIBNODE=${shellWord(libnode)}`,
     `export T3_PTY_ADAPTER=${shellWord(sidecar)}`,
     'export SCRIPTC_NODE_MAX_SEMI_SPACE_SIZE="${SCRIPTC_NODE_MAX_SEMI_SPACE_SIZE:-4}"',
-    'export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-1}"',
+    'export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"',
     `exec ${shellWord(binary)} "$@"`,
     "",
   ].join("\n");

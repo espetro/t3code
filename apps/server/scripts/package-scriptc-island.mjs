@@ -41,7 +41,7 @@ const writeLauncher = (stage, slim) => {
     'HERE=$(cd "$(dirname "$0")" && pwd)',
     'export T3_PTY_ADAPTER="${T3_PTY_ADAPTER:-sidecar}"',
     'export SCRIPTC_NODE_MAX_SEMI_SPACE_SIZE="${SCRIPTC_NODE_MAX_SEMI_SPACE_SIZE:-4}"',
-    'export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-1}"',
+    'export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"',
   ];
   if (slim) {
     lines.push(
