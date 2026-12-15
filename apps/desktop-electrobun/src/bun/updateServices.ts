@@ -21,6 +21,55 @@ let initialized = false;
 let lastEntries: UpdateStatusEntry[] = [];
 let lastError: string | null = null;
 let lastCheckedAt: string | null = null;
+let releaseNotes: unknown[] = [];
+let releaseNotesLoaded = false;
+
+
+const stripMarkdown = (value: string) =>
+  value
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/[`*_]/g, "")
+    .trim();
+
+const loadReleaseNotes = async () => {
+  if (releaseNotesLoaded) return;
+  releaseNotesLoaded = true;
+  try {
+    const response = await fetch("https://api.github.com/repos/espetro/t3code/releases/latest", {
+      headers: { accept: "application/vnd.github+json", "user-agent": "t3code-electrobun" },
+    });
+    if (!response.ok) return;
+    const release = (await response.json()) as {
+      tag_name?: string;
+      body?: string;
+      published_at?: string;
+    };
+    const lines = (release.body ?? "").split(/\r?\n/);
+    const items: string[] = [];
+    let intro: string | undefined;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      const bullet = /^[-*]\s+(?:\[[ xX]\]\s+)?(.+)$/.exec(trimmed)?.[1];
+      if (bullet !== undefined) items.push(stripMarkdown(bullet));
+      else if (
+        intro === undefined &&
+        trimmed.length > 0 &&
+        !trimmed.startsWith("#") &&
+        !trimmed.startsWith("<") &&
+        !trimmed.startsWith("!")
+      ) intro = stripMarkdown(trimmed);
+    }
+    releaseNotes = [{
+      version: (release.tag_name ?? "").replace(/^v/, ""),
+      items,
+      totalItems: items.length,
+      ...(release.published_at === undefined ? {} : { releasedAt: release.published_at }),
+      ...(intro === undefined || items.includes(intro) ? {} : { intro }),
+    }];
+  } catch {
+    // Release notes are informational; update availability must not depend on the API.
+  }
+};
 
 const runtimeArch = () => (process.arch === "arm64" ? "arm64" : process.arch === "x64" ? "x64" : "other");
 
@@ -67,7 +116,7 @@ const updateState = async () => {
     runningUnderArm64Translation: false,
     availableVersion: info.updateAvailable || info.updateReady ? info.version || null : null,
     downloadedVersion: info.updateReady ? info.version || null : null,
-    releaseNotes: [],
+    releaseNotes,
     omittedReleaseCount: 0,
     downloadPercent,
     checkedAt: lastCheckedAt,
@@ -116,9 +165,11 @@ registerBridgeMethods({
   checkForUpdate: async () => {
     ensureUpdater();
     try {
+      void loadReleaseNotes();
       const info = await Updater.checkForUpdate();
       lastCheckedAt = new Date().toISOString();
       lastError = info.error || null;
+      await loadReleaseNotes();
       return { checked: true, state: await updateState() };
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error);
