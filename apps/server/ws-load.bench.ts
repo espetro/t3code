@@ -1,4 +1,5 @@
 // oxlint-disable -- benchmark driver, not product code
+import { readFileSync } from "node:fs";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { Socket } from "effect/socket";
@@ -12,6 +13,17 @@ const pairingToken = args.get("--pairing-token") ?? "";
 const workers = Number(args.get("--workers") ?? "8");
 const durationMs = Number(args.get("--duration-ms") ?? "6000");
 const scenarios = (args.get("--scenario") ?? "probe").split(",").map((part) => part.trim()).filter(Boolean);
+const serverPid = Number(args.get("--server-pid") ?? "0");
+const serverCpuSeconds = () => {
+  if (!serverPid) return null;
+  try {
+    const rest = readFileSync(`/proc/${serverPid}/stat`, "utf8");
+    const fields = rest.slice(rest.lastIndexOf(")") + 1).trim().split(/\s+/);
+    return (Number(fields[11]) + Number(fields[12])) / 100;
+  } catch {
+    return null;
+  }
+};
 
 if (!pairingToken && !args.get("--access-token")) throw new Error("--pairing-token or --access-token required");
 
@@ -107,21 +119,29 @@ const program = Effect.gen(function* () {
         return { worker: index, samples, errors } satisfies SampleRow;
       });
     return Effect.gen(function* () {
+      const cpuBefore = serverCpuSeconds();
       const rows = yield* Effect.forEach(
         Array.from({ length: workers }, (_, index) => index),
         worker,
         { concurrency: "unbounded" },
       );
+      const cpuAfter = serverCpuSeconds();
       const samples = rows.flatMap((row) => row.samples).sort((a, b) => a - b);
+      const requests = samples.length;
+      const cpuMsPerReq =
+        cpuBefore !== null && cpuAfter !== null && requests > 0
+          ? Number((((cpuAfter - cpuBefore) * 1000) / requests).toFixed(4))
+          : null;
       return {
         scenario,
         workers,
         durationMs,
-        requests: samples.length,
+        requests,
         errors: rows.reduce((total, row) => total + row.errors, 0),
         p50: Number(percentile(samples, 0.5).toFixed(2)),
         p95: Number(percentile(samples, 0.95).toFixed(2)),
         mean: Number((samples.reduce((a, b) => a + b, 0) / Math.max(1, samples.length)).toFixed(2)),
+        serverCpuMsPerReq: cpuMsPerReq,
         perWorker: rows.map((row) => row.samples.length),
       };
     });
