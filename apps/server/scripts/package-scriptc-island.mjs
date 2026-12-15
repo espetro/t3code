@@ -105,7 +105,7 @@ NodeFS.mkdirSync(libnodeStage, { recursive: true });
 NodeFS.cpSync(libnode, libnodeStage, { recursive: true, verbatimSymlinks: true });
 archive(
   NodePath.dirname(libnodeStage),
-  NodePath.join(outDir, `scriptc-libnode-${platform}.tar.xz`),
+  NodePath.join(outDir, `scriptc-libnode-${platform}-gnu.tar.xz`),
 );
 for (const file of NodeFS.readdirSync(outDir)) {
   if (file.endsWith(".tar.xz")) {
