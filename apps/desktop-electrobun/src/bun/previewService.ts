@@ -179,6 +179,16 @@ window.addEventListener("pointerdown", function(event) {
     button: event.button,
   });
 }, true);
+(function reportTitle() {
+  var title = document.title || "";
+  var url = location.href;
+  if (title !== reportTitle.title || url !== reportTitle.url) {
+    reportTitle.title = title;
+    reportTitle.url = url;
+    window.__electrobunSendToHost?.({ type: "t3-preview-title", title: title, url: url });
+  }
+  setTimeout(reportTitle, 500);
+})();
 `;
 
 const createView = (tabId: string, rect: PreviewTab["rect"], url: string | null, partition: string | null): PreviewTab => {
@@ -560,8 +570,16 @@ const wireTabEvents = (tabId: string, tab: PreviewTab) => {
   electrobunEventEmitter.on(`host-message-${id}`, (event: { data?: { detail?: unknown } }) => {
     const detail = event.data?.detail;
     const message = typeof detail === "object" && detail !== null
-      ? detail as { type?: unknown; x?: unknown; y?: unknown; button?: unknown }
+      ? detail as { type?: unknown; title?: unknown; x?: unknown; y?: unknown; button?: unknown }
       : null;
+    if (message?.type === "t3-preview-title") {
+      const title = typeof message.title === "string" ? message.title : "";
+      if (title.length > 0 && tab.title !== title) {
+        tab.title = title;
+        publishState(tabId, tab);
+      }
+      return;
+    }
     if (message?.type !== "t3-preview-pointer-down") return;
     emitBridgeEvent("preview-guest-pointer-down", {
       tabId,
