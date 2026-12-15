@@ -535,6 +535,24 @@ registerBridgeMethods({
     if (size > maxBytes) throw new Error("Artifact exceeds the requested size limit");
     return Buffer.from(fs.readFileSync(artifactPath)).toString("base64");
   },
+  // The bundled first-party environment is literally this process's loopback.
+  // Remote forwarding depends on the preview tunnel plane, which electrobun
+  // cannot implement yet (no session proxy/webRequest API), so unsupported
+  // environments keep Electron's explicit failure vocabulary instead of a
+  // generic not-ported rejection.
+  "preview.sharesLoopback": (params) => {
+    if (params === "primary") return true;
+    throw new Error("LoopbackTunnelUnavailableError: preview tunnels are not available");
+  },
+  "preview.listPortForwards": () => [],
+  "preview.forwardPort": (params) => {
+    const args = previewCallArgs(params);
+    if (args[0] === "primary") {
+      throw new Error("LoopbackTunnelSameMachineError: this environment shares this machine's loopback");
+    }
+    throw new Error("LoopbackTunnelUnavailableError: preview tunnels are not available");
+  },
+  "preview.stopPortForward": () => null,
 });
 
 // Navigation events from child webviews flow through electrobun's event
