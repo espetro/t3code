@@ -6,6 +6,11 @@ export default {
     identifier: "ai.t3code.app",
     version: "0.1.16",
   },
+  release: {
+    // GitHub's latest/download alias is a stable channel-bucket URL that always
+    // redirects to the newest published release assets.
+    baseUrl: "https://github.com/espetro/t3code/releases/latest/download",
+  },
   build: {
     mainProcess: "bun",
     bun: {

@@ -7,6 +7,7 @@ import type { BridgeRPC } from "../shared/bridgeSchema.ts";
 import "./shellServices.ts";
 import "./stateServices.ts";
 import "./desktopServices.ts";
+import "./updateServices.ts";
 import { setPreviewHost, previewTabCount } from "./previewService.ts";
 
 // Electrobun desktop shell for t3code: window + webview + lifecycle over the
