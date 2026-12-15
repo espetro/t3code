@@ -521,6 +521,9 @@
     };
   };
   var installWebviewPolyfill = (bridgeRequest) => {
+    const style = document.createElement("style");
+    style.textContent = "webview{display:block;object-fit:contain}";
+    document.documentElement.appendChild(style);
     const attach = async (el) => {
       if (trackedElements.has(el))
         return;
@@ -883,6 +886,10 @@
       onPointerEvent: (listener) => subscribe("preview-pointer-event", listener),
       onOpenLink: (listener) => subscribe("preview-open-link", listener),
       onFindResult: (listener) => subscribe("preview-find-result", listener),
+      readArtifact: async (artifactId, maxBytes) => {
+        const encoded = await bridgeRequest("preview.readArtifact", [artifactId, maxBytes]);
+        return base64ToBytes(encoded);
+      },
       onTunnelAccessRequest: (listener) => subscribe("preview-tunnel-access-request", listener),
       onPortForwards: (listener) => subscribe("preview-port-forwards", listener),
       pictureInPicture: {
@@ -892,7 +899,7 @@
         onInput: (listener) => subscribe("preview-recording-input", listener),
         startScreencast: (tabId) => bridgeRequest("preview.recording.startScreencast", tabId),
         stopScreencast: (tabId) => bridgeRequest("preview.recording.stopScreencast", tabId),
-        save: (...args) => bridgeRequest("preview.recording.save", args)
+        save: (tabId, mimeType, data) => bridgeRequest("preview.recording.save", [tabId, mimeType, bytesToBase64(new Uint8Array(data))])
       },
       annotationVoice: {
         onEvent: (listener) => subscribe("preview-annotation-voice", listener),

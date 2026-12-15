@@ -14,7 +14,13 @@ import { BrowserView } from "electrobun/main";
 // navigation history, visibility) comes in through a relative deep import.
 // It only needs to resolve at bundle time — the packaged runtime is one
 // inlined file — and .hutch/devkit is always present when building.
-import { ffi } from "../../.hutch/devkit/api/sdks/main/proc/native.ts";
+import { ffi, Screen } from "../../.hutch/devkit/api/sdks/main/proc/native.ts";
+import { Utils } from "electrobun/main";
+import { deflateSync } from "node:zlib";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { mainWindowFrame } from "./windowServices.ts";
 import { registerBridgeMethods, emitBridgeEvent } from "./rpcDispatcher.ts";
 
 interface PreviewTab {
@@ -39,6 +45,80 @@ export const previewTabCount = () => tabs.size;
 export const setPreviewHost = (windowId: number, webviewId: number) => {
   hostWindowId = windowId;
   hostWebviewId = webviewId;
+};
+
+
+const artifactDirectory = path.join(
+  process.env.XDG_STATE_HOME ?? path.join(os.homedir(), ".local", "state"),
+  "t3code-desktop",
+  "preview-artifacts",
+);
+
+const crcTable = new Uint32Array(256).map((_, index) => {
+  let value = index;
+  for (let bit = 0; bit < 8; bit++) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+  return value >>> 0;
+});
+const crc32 = (bytes: Uint8Array) => {
+  let value = 0xffffffff;
+  for (const byte of bytes) value = crcTable[(value ^ byte) & 0xff]! ^ (value >>> 8);
+  return (value ^ 0xffffffff) >>> 0;
+};
+const pngChunk = (type: string, data: Uint8Array) => {
+  const typeBytes = new TextEncoder().encode(type);
+  const out = new Uint8Array(12 + data.byteLength);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, data.byteLength);
+  out.set(typeBytes, 4);
+  out.set(data, 8);
+  const crcInput = new Uint8Array(4 + data.byteLength);
+  crcInput.set(typeBytes, 0);
+  crcInput.set(data, 4);
+  view.setUint32(8 + data.byteLength, crc32(crcInput));
+  return out;
+};
+const encodePng = (rgba: Uint8Array, width: number, height: number) => {
+  const stride = width * 4;
+  const scanlines = new Uint8Array((stride + 1) * height);
+  for (let y = 0; y < height; y++) {
+    scanlines[y * (stride + 1)] = 0;
+    scanlines.set(rgba.subarray(y * stride, (y + 1) * stride), y * (stride + 1) + 1);
+  }
+  const header = new Uint8Array(13);
+  const headerView = new DataView(header.buffer);
+  headerView.setUint32(0, width);
+  headerView.setUint32(4, height);
+  header[8] = 8;
+  header[9] = 6;
+  const chunks = [
+    new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk("IHDR", header),
+    pngChunk("IDAT", deflateSync(scanlines, { level: 6 })),
+    pngChunk("IEND", new Uint8Array()),
+  ];
+  const size = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
+  const out = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+};
+
+
+const isArtifactPath = (value: string) => {
+  const relative = path.relative(path.resolve(artifactDirectory), path.resolve(value));
+  return relative.length > 0 && !relative.startsWith("..") && !path.isAbsolute(relative);
+};
+
+const artifactPathForId = (artifactId: string) => {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{7,180}$/.test(artifactId)) return null;
+  for (const extension of [".png", ".webm", ".mp4"]) {
+    const candidate = path.join(artifactDirectory, `${artifactId}${extension}`);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
 };
 
 const requireTab = (tabId: unknown): PreviewTab => {
@@ -235,6 +315,83 @@ registerBridgeMethods({
   "preview.setColorScheme": () => null,
   "preview.setAnnotationTheme": () => null,
   "preview.setAnnotationSendEnabled": () => null,
+  "preview.captureScreenshot": (params) => {
+    const tab = requireTab(params);
+    if (!tab.shown) {
+      return { _tag: "PreviewCaptureFailure", reason: "capture-unavailable", stage: "screenshot" };
+    }
+    const frame = mainWindowFrame();
+    if (frame === null) {
+      return { _tag: "PreviewCaptureFailure", reason: "renderer-unavailable", stage: "screenshot" };
+    }
+    const width = Math.max(1, Math.round(tab.rect.width));
+    const height = Math.max(1, Math.round(tab.rect.height));
+    const pixels = Screen.captureRegion({
+      x: Math.round(frame.x + tab.rect.x),
+      y: Math.round(frame.y + tab.rect.y),
+      width,
+      height,
+    });
+    if (pixels === null) {
+      return { _tag: "PreviewCaptureFailure", reason: "capture-unavailable", stage: "capture-page" };
+    }
+    const data = encodePng(pixels, width, height);
+    const createdAt = new Date().toISOString();
+    const id = `browser-screenshot-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`;
+    fs.mkdirSync(artifactDirectory, { recursive: true });
+    const artifactPath = path.join(artifactDirectory, `${id}.png`);
+    fs.writeFileSync(artifactPath, data);
+    return {
+      id,
+      tabId: String(params),
+      path: artifactPath,
+      mimeType: "image/png",
+      sizeBytes: data.byteLength,
+      createdAt,
+    };
+  },
+  "preview.revealArtifact": (params) => {
+    if (typeof params !== "string" || !isArtifactPath(params)) {
+      throw new Error("revealArtifact expects an artifact path written by this app");
+    }
+    Utils.showItemInFolder(params);
+    return null;
+  },
+  "preview.copyArtifactToClipboard": (params) => {
+    if (typeof params !== "string" || !isArtifactPath(params)) {
+      throw new Error("copyArtifactToClipboard expects an artifact path written by this app");
+    }
+    Utils.clipboardWriteImage(new Uint8Array(fs.readFileSync(params)));
+    return null;
+  },
+  "preview.recording.save": (params) => {
+    const [tabId, mimeType, encoded] = params as [string, string, string];
+    if (typeof encoded !== "string" || encoded.length === 0) {
+      throw new Error("recording.save expects base64 media data");
+    }
+    const data = Buffer.from(encoded, "base64");
+    const extension = mimeType.includes("mp4") ? ".mp4" : ".webm";
+    const id = `browser-recording-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`;
+    fs.mkdirSync(artifactDirectory, { recursive: true });
+    const artifactPath = path.join(artifactDirectory, `${id}${extension}`);
+    fs.writeFileSync(artifactPath, data);
+    return {
+      id,
+      tabId,
+      path: artifactPath,
+      mimeType,
+      sizeBytes: data.byteLength,
+      createdAt: new Date().toISOString(),
+    };
+  },
+  "preview.readArtifact": (params) => {
+    const [artifactId, maxBytes] = params as [string, number];
+    const artifactPath = artifactPathForId(artifactId);
+    if (artifactPath === null) throw new Error("Artifact not found");
+    const size = fs.statSync(artifactPath).size;
+    if (size > maxBytes) throw new Error("Artifact exceeds the requested size limit");
+    return Buffer.from(fs.readFileSync(artifactPath)).toString("base64");
+  },
 });
 
 // Navigation events from child webviews flow through electrobun's event

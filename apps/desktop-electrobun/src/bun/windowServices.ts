@@ -14,6 +14,9 @@ export const revealMainWindow = () => {
 };
 
 
+
+export const mainWindowFrame = () => mainWindow?.getFrame() ?? null;
+
 export const navigateMainWindow = (url: string) => {
   if (mainWindow === null) return;
   mainWindow.webview.loadURL(url);

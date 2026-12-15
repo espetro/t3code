@@ -388,6 +388,10 @@ const bridge: Record<string, unknown> = {
         subscribe("preview-open-link", listener),
       onFindResult: (listener: BridgeEventListener) =>
         subscribe("preview-find-result", listener),
+      readArtifact: async (artifactId: string, maxBytes: number) => {
+        const encoded = (await bridgeRequest("preview.readArtifact", [artifactId, maxBytes])) as string;
+        return base64ToBytes(encoded);
+      },
       onTunnelAccessRequest: (listener: BridgeEventListener) =>
         subscribe("preview-tunnel-access-request", listener),
       onPortForwards: (listener: BridgeEventListener) =>
@@ -400,7 +404,8 @@ const bridge: Record<string, unknown> = {
           subscribe("preview-recording-input", listener),
         startScreencast: (tabId: string) => bridgeRequest("preview.recording.startScreencast", tabId),
         stopScreencast: (tabId: string) => bridgeRequest("preview.recording.stopScreencast", tabId),
-        save: (...args: unknown[]) => bridgeRequest("preview.recording.save", args),
+        save: (tabId: string, mimeType: string, data: Uint8Array) =>
+          bridgeRequest("preview.recording.save", [tabId, mimeType, bytesToBase64(new Uint8Array(data))]),
       },
       annotationVoice: {
         onEvent: (listener: BridgeEventListener) =>

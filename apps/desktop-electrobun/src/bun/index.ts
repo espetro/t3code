@@ -202,7 +202,17 @@ const createWindow = (url: string) => {
     }, 12000);
     setTimeout(() => {
       log(`preview selftest tab count: ${previewTabCount()}`);
-    }, 16000);
+      const request = activeWindow?.webview.rpc?.request as
+        | { evaluateJavascriptWithResponse?: (args: { script: string }) => Promise<unknown> }
+        | undefined;
+      void request
+        ?.evaluateJavascriptWithResponse?.({
+          script:
+            "return window.desktopBridge.preview.captureScreenshot('selftest-tab').then(function(a){if(a._tag)return 'capture:'+a._tag+':'+a.reason;return window.desktopBridge.preview.readArtifact(a.id,10000000).then(function(bytes){return 'capture:'+a.mimeType+':'+a.sizeBytes+':'+bytes.constructor.name+':'+bytes.length})}).catch(function(e){return 'capture-fail:'+String(e)});",
+        })
+        .then((result) => log(`preview capture probe: ${String(result)}`))
+        .catch((error: unknown) => log(`preview capture probe failed: ${String(error)}`));
+    }, 17000);
   }
 };
 

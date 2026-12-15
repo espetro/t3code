@@ -32,6 +32,12 @@ const rectFor = (el: Element) => {
 };
 
 export const installWebviewPolyfill = (bridgeRequest: BridgeRequest) => {
+  // Unknown elements are inline in WebKit; Chromium's <webview> is a replaced
+  // element where width and height apply. Preserve that layout behavior or
+  // the shell mirrors a 1×1 view.
+  const style = document.createElement("style");
+  style.textContent = "webview{display:block;object-fit:contain}";
+  document.documentElement.appendChild(style);
   const attach = async (el: Element) => {
     if (trackedElements.has(el)) return;
     const tabId = tabIdFor(el);
