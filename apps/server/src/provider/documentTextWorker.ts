@@ -388,7 +388,19 @@ function xml(
   const openTags: SaxesTagPlain[] = [];
   const nodeLimit = new Truncation("XML node limit");
   const parser = new SaxesParser();
-  if (extension === ".epub") Object.assign(parser.ENTITIES, characterEntities);
+  if (extension === ".epub") {
+    // saxes' entity table inherits from the built-in XML entities, so it is not
+    // a plain object in the scriptc island. Replace it instead of mutating it.
+    const entities: Record<string, string> = {
+      amp: "&",
+      gt: ">",
+      lt: "<",
+      quot: "\"",
+      apos: "'",
+    };
+    for (const [name, value] of Object.entries(characterEntities)) entities[name] = value;
+    parser.ENTITIES = entities;
+  }
   parser.on("opentag", (tag) => {
     if (stack.length > 128) throw new Truncation("XML structure limit");
     if (++nodes > 200_000) throw nodeLimit;
