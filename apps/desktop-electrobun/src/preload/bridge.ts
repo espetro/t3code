@@ -315,7 +315,9 @@ const bridge: Record<string, unknown> = {
   getRelayTelemetryEnabled: () => null,
   getSystemLocale: () => navigator.language ?? null,
   getPreferredSystemLanguages: () => navigator.languages ?? [],
-  getLocalEnvironmentBootstraps: () => [],
+  getLocalEnvironmentBootstraps: () =>
+    ((globalThis as { __T3_LOCAL_ENVIRONMENT_BOOTSTRAPS__?: unknown[] })
+      .__T3_LOCAL_ENVIRONMENT_BOOTSTRAPS__ ?? []) as never,
   getPathForFile: (file: File) => (file as File & { path?: string }).path ?? "",
   ...Object.fromEntries(
     Object.entries(syncDefaults).map(([name, value]) => [name, () => value]),

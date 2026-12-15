@@ -1,5 +1,7 @@
 import Electrobun, { BrowserWindow, BrowserView } from "electrobun/main";
 import { spawn, type ChildProcess } from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeNet from "node:net";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -19,13 +21,14 @@ import {
   registerLinuxUrlHandler,
 } from "./deepLinkServices.ts";
 import { setMainWindow } from "./windowServices.ts";
-import { setLocalEnvironmentServer } from "./localAuthServices.ts";
+import { getLocalEnvironmentBootstraps, setLocalEnvironmentServer } from "./localAuthServices.ts";
+import { startAppActivationServer } from "./appActivationServices.ts";
 import { setPreviewHost, previewTabCount } from "./previewService.ts";
 
 // Electrobun desktop shell for t3code: window + webview + lifecycle over the
 // scriptc island server. The server binary ships beside the shell; the shell
-// spawns it, reads the pairing URL off its stdout, and points the webview at
-// it. This is the vertical slice — the 93-method desktopBridge parity surface
+// spawns it in desktop-managed mode, waits for the local HTTP port, and points
+// the webview at it. This is the vertical slice — the 93-method desktopBridge parity surface
 // lands incrementally behind the RPC dispatcher.
 // dev builds load the bun process from the source tree while the copied
 // binaries land in the bundle resources; packaged builds are the reverse.
@@ -100,7 +103,11 @@ const loadPreloadDataUrl = (): string | null => {
   return null;
 };
 
-const preloadDataUrl = loadPreloadDataUrl();
+const preloadSource = () => {
+  const source = loadPreloadDataUrl();
+  if (source === null) return null;
+  return `globalThis.__T3_LOCAL_ENVIRONMENT_BOOTSTRAPS__=${JSON.stringify(getLocalEnvironmentBootstraps())};\n${source}`;
+};
 
 // runtime verification aid: after the page settles, ask the webview whether
 // the injected bridge exists. evaluateJavascriptWithResponse is a built-in
@@ -130,7 +137,7 @@ const createWindow = (url: string) => {
     title: "T3 Code",
     url,
     frame: { width: 1440, height: 900, x: 120, y: 80 },
-    preload: preloadDataUrl ?? undefined,
+    preload: preloadSource() ?? undefined,
     rpc: bridgeRpc,
     // sandboxed webviews get no RPC channel at all in electrobun; the
     // localhost server is trusted first-party content, so the bridge window
@@ -245,24 +252,91 @@ const createWindow = (url: string) => {
   }
 };
 
-const spawnServer = () => {
+const findAvailablePort = () =>
+  new Promise<number>((resolve, reject) => {
+    const probe = NodeNet.createServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const address = probe.address();
+      const port = typeof address === "object" && address !== null ? address.port : 0;
+      probe.close(() => resolve(port));
+    });
+  });
+
+const desktopBootstrapToken = NodeCrypto.randomBytes(32).toString("hex");
+
+const waitForHttpServer = async (origin: string) => {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    try {
+      const response = await fetch(`${origin}/pair`);
+      if (response.status < 500) return true;
+    } catch {
+      // The server is still booting.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return false;
+};
+
+const openDesktopAppWindow = async (origin: string) => {
+  if (!(await waitForHttpServer(origin))) {
+    log(`server did not become ready at ${origin}`);
+    return;
+  }
+  createWindow(`${origin}/`);
+};
+
+const spawnServer = async () => {
   if (!fs.existsSync(SERVER_BIN)) {
     log(`server binary missing at ${SERVER_BIN}`);
     return;
   }
-  log(`spawning ${SERVER_BIN} ${SERVER_ARGS.join(" ")}`);
-  server = spawn(SERVER_BIN, SERVER_ARGS, {
+  const desktopMode = process.env.T3_SERVER_ARGS === undefined;
+  const args = desktopMode ? ["--bootstrap-fd", "3"] : SERVER_ARGS;
+  log(`spawning ${SERVER_BIN} ${args.join(" ")}`);
+  const stdio = desktopMode
+    ? (["ignore", "pipe", "pipe", "pipe"] as const)
+    : (["ignore", "pipe", "pipe"] as const);
+  server = spawn(SERVER_BIN, args, {
     env: {
       ...process.env,
       T3_PTY_ADAPTER: process.env.T3_PTY_ADAPTER ?? "sidecar",
     },
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: [...stdio],
   });
+  if (desktopMode) {
+    const port = await findAvailablePort();
+    const bootstrap = {
+      mode: "desktop",
+      noBrowser: true,
+      port,
+      host: "127.0.0.1",
+      desktopBootstrapToken,
+      shellEnvironmentPrepared: false,
+      tailscaleServeEnabled: false,
+      tailscaleServePort: 443,
+      desktopAppUpdate: true,
+    };
+    const bootstrapPipe = server.stdio[3];
+    if (
+      bootstrapPipe !== null &&
+      typeof bootstrapPipe === "object" &&
+      "write" in bootstrapPipe &&
+      typeof bootstrapPipe.write === "function"
+    ) {
+      bootstrapPipe.write(`${JSON.stringify(bootstrap)}\n`);
+      bootstrapPipe.end();
+      const origin = `http://127.0.0.1:${String(port)}`;
+      pairUrl = origin;
+      setLocalEnvironmentServer(origin, desktopBootstrapToken);
+      void openDesktopAppWindow(origin);
+    }
+  }
   let buffer = "";
   server.stdout?.on("data", (chunk) => {
     buffer += String(chunk);
     const match = buffer.match(/https?:\/\/[^\s'"]*\/pair#[^\s'"]+/);
-    if (match && pairUrl === null) {
+    if (!desktopMode && match && pairUrl === null) {
       pairUrl = match[0];
       setLocalEnvironmentServer(pairUrl);
       createWindow(pairUrl);
@@ -285,6 +359,7 @@ if (forwarded) {
 }
 listenForSecondInstances(() => pairUrl ?? undefined);
 registerLinuxUrlHandler();
+startAppActivationServer();
 handleLaunchArguments(launchArguments, pairUrl ?? undefined);
 
 if (pairUrl !== null) {

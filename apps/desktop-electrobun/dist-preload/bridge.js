@@ -840,7 +840,7 @@
     getRelayTelemetryEnabled: () => null,
     getSystemLocale: () => navigator.language ?? null,
     getPreferredSystemLanguages: () => navigator.languages ?? [],
-    getLocalEnvironmentBootstraps: () => [],
+    getLocalEnvironmentBootstraps: () => globalThis.__T3_LOCAL_ENVIRONMENT_BOOTSTRAPS__ ?? [],
     getPathForFile: (file) => file.path ?? "",
     ...Object.fromEntries(Object.entries(syncDefaults).map(([name, value]) => [name, () => value])),
     ...Object.fromEntries(invokeMethods.map((name) => [

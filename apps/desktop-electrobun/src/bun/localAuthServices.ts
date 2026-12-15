@@ -9,19 +9,33 @@ let bootstrapToken: string | null = null;
 let bearerToken: string | null = null;
 let pendingToken: Promise<string> | null = null;
 
-export const setLocalEnvironmentServer = (pairUrl: string) => {
+export const setLocalEnvironmentServer = (pairUrl: string, desktopToken?: string) => {
   try {
     const url = new URL(pairUrl);
     serverOrigin = url.origin;
-    bootstrapToken = new URLSearchParams(
-      url.hash.startsWith("#") ? url.hash.slice(1) : url.hash,
-    ).get("token");
+    bootstrapToken =
+      desktopToken ??
+      new URLSearchParams(url.hash.startsWith("#") ? url.hash.slice(1) : url.hash).get("token");
     bearerToken = null;
     pendingToken = null;
   } catch {
     serverOrigin = null;
     bootstrapToken = null;
   }
+};
+
+export const getLocalEnvironmentBootstraps = () => {
+  if (serverOrigin === null || bootstrapToken === null || bootstrapToken.length === 0) return [];
+  return [
+    {
+      id: "primary",
+      label: "This computer",
+      runningDistro: null,
+      httpBaseUrl: serverOrigin,
+      wsBaseUrl: serverOrigin.replace(/^http/, "ws"),
+      bootstrapToken,
+    },
+  ];
 };
 
 const exchangeToken = async (): Promise<string> => {
