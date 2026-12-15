@@ -315,7 +315,21 @@ for (const entry of NodeFS.readdirSync(runtimeOutRoot, { withFileTypes: true }))
 
 // 4. literal requires record lazy edges for the native external closure; explicit
 // compiler marks place the full closure in the island without executing it here.
-const requires = embedded.ordered.map((name) => `require(${JSON.stringify(name)});`).join("\n");
+// Binary-only packages (main IS the .node/.dylib) refuse as bare requires;
+// requiring their package.json forces whole-package embedding instead.
+const binaryOnlyPackage = (name) => {
+  try {
+    const manifest = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(stageDir, "node_modules", name, "package.json"), "utf8"),
+    );
+    return /\.(node|dylib|so|dll)$/.test(manifest.main ?? "index.js");
+  } catch {
+    return false;
+  }
+};
+const requires = embedded.ordered
+  .map((name) => `require(${JSON.stringify(binaryOnlyPackage(name) ? `${name}/package.json` : name)});`)
+  .join("\n");
 NodeFS.writeFileSync(
   NodePath.join(stageDir, "entry.cjs"),
   `require("t3-server/seed-compile-cache.cjs");
@@ -399,7 +413,21 @@ run(
     `--optimization=${process.env.SCRIPTC_OPTIMIZATION ?? "dev"}`,
     // The entry's package references are deliberately lazy so they do not
     // evaluate at startup; explicit marks still place their closure in the island.
-    ...embedded.ordered.map((name) => `--node-island=${name}`),
+    // Binary-only packages (main IS the .node/.dylib) have no JS for the island
+    // compiler to classify and refuse as bare marks; they still ship in the
+    // embedded tree for the parent package's runtime loader.
+    ...embedded.ordered
+      .filter((name) => {
+        try {
+          const manifest = JSON.parse(
+            NodeFS.readFileSync(NodePath.join(stageDir, "node_modules", name, "package.json"), "utf8"),
+          );
+          return !/\.(node|dylib|so|dll)$/.test(manifest.main ?? "index.js");
+        } catch {
+          return true;
+        }
+      })
+      .map((name) => `--node-island=${name}`),
     // Embedded modules extract once per content hash instead of hashing on
     // every start; the beside layout remains available for packaging probes.
     `--libnode=${
