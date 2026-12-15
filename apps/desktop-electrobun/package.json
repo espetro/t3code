@@ -3,6 +3,9 @@
   "version": "0.0.0",
   "private": true,
   "description": "Electrobun desktop shell for t3code over the scriptc island server",
+  "dependencies": {
+    "@t3tools/shared": "workspace:*"
+  },
   "devDependencies": {
     "@types/bun": "latest",
     "electrobun": "^2.0.8"

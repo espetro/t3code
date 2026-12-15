@@ -7,6 +7,12 @@ import { emitBridgeEvent, registerBridgeMethods } from "./rpcDispatcher.ts";
 let mainWindow: BrowserWindow | null = null;
 let fullscreen = false;
 
+export const revealMainWindow = () => {
+  if (mainWindow === null) return;
+  mainWindow.show();
+  mainWindow.activate();
+};
+
 export const setMainWindow = (window: BrowserWindow) => {
   mainWindow = window;
   fullscreen = window.isFullScreen();

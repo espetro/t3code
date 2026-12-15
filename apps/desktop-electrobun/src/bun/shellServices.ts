@@ -6,7 +6,7 @@
 import { spawn } from "node:child_process";
 import { registerBridgeMethods } from "./rpcDispatcher.ts";
 
-const openExternal = (url: string) =>
+export const openExternal = (url: string) =>
   new Promise<void>((resolve, reject) => {
     // xdg-open is the linux equivalent of Electron shell.openExternal; on
     // other platforms the port picks the host opener the same way.
