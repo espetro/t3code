@@ -13,6 +13,7 @@ const pairingToken = args.get("--pairing-token") ?? "";
 const workers = Number(args.get("--workers") ?? "8");
 const durationMs = Number(args.get("--duration-ms") ?? "6000");
 const scenarios = (args.get("--scenario") ?? "probe").split(",").map((part) => part.trim()).filter(Boolean);
+const cwd = args.get("--cwd") ?? "/tmp";
 const serverPid = Number(args.get("--server-pid") ?? "0");
 const serverCpuSeconds = () => {
   if (!serverPid) return null;
@@ -72,7 +73,7 @@ const program = Effect.gen(function* () {
   const runScenario = (scenario: string) => {
     const callRpc = Effect.fnUntraced(function* () {
       if (scenario === "project-list") {
-        yield* client["projects.listEntries"]({ cwd: "/tmp" });
+        yield* client["projects.listEntries"]({ cwd });
       } else if (scenario === "terminal-churn" || scenario === "terminal-open" || scenario === "terminal-close") {
         const suffix = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
         const threadId = `bench-thread-${suffix}`;
@@ -80,7 +81,7 @@ const program = Effect.gen(function* () {
         const open = client["terminal.open"]({
           threadId,
           terminalId,
-          cwd: "/tmp",
+          cwd,
           cols: 80,
           rows: 24,
         });
