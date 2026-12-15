@@ -688,3 +688,30 @@ if (process.env.T3_SCRIPT_DOCUMENT_WORKER !== "0") {
     `document text worker: ${documentWorkerOut} (${(NodeFS.statSync(documentWorkerOut).size / 1048576).toFixed(1)}MB)`,
   );
 }
+
+// The process launcher is long-lived, but otherwise only relays IPC and child
+// stdio. A native sibling keeps that resident helper at a few MB instead of a
+// second copy of the island server.
+if (process.env.T3_SCRIPT_PROCESS_LAUNCHER_WORKER !== "0") {
+  const processLauncherWorkerOut = NodePath.join(distDir, "process-launcher-worker-native");
+  run(
+    process.execPath,
+    [
+      scriptcCli,
+      "build",
+      NodePath.join(serverDir, "src/process/processLauncherWorker.ts"),
+      `--optimization=${process.env.SCRIPTC_WORKER_OPTIMIZATION ?? "dev"}`,
+      "-o",
+      processLauncherWorkerOut,
+    ],
+    {
+      SCRIPTC_LIBNODE:
+        process.env.SCRIPTC_LIBNODE ??
+        `${process.env.HOME}/.nvm/versions/node/v24.22.2/lib/node_modules/@scriptc/libnode-linux-x64-gnu`,
+    },
+  );
+  NodeFS.chmodSync(processLauncherWorkerOut, 0o755);
+  console.log(
+    `process launcher worker: ${processLauncherWorkerOut} (${(NodeFS.statSync(processLauncherWorkerOut).size / 1048576).toFixed(1)}MB)`,
+  );
+}

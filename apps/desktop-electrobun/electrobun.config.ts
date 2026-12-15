@@ -26,6 +26,7 @@ export default {
       "../server/dist/managed-chatgpt-token-worker-native":
         "bin/managed-chatgpt-token-worker-native",
       "../server/dist/peer-name-lookup-worker-native": "bin/peer-name-lookup-worker-native",
+      "../server/dist/process-launcher-worker-native": "bin/process-launcher-worker-native",
       "../server/dist/ptylib-sidecar": "bin/ptylib-sidecar",
       "../server/dist/remove-worktree-contents-worker-native":
         "bin/remove-worktree-contents-worker-native",
