@@ -3,9 +3,18 @@ import * as NodeNet from "node:net";
 
 import type * as Undici from "undici";
 
+import { provisionIslandModule } from "./islandDeps.ts";
+
 // undici is external to the CLI bundle; Node single-executables can load it from disk only with require.
 const requireUndici = NodeModule.createRequire(import.meta.url);
-export const loadUndici = () => requireUndici("undici") as typeof Undici;
+export const loadUndici = () => {
+  try {
+    return requireUndici("undici") as typeof Undici;
+  } catch (error) {
+    if (!provisionIslandModule("undici")) throw error;
+    return requireUndici("undici") as typeof Undici;
+  }
+};
 
 /** Node 26 bundles h2-capable undici 8; Node 22/24 and Electron stay on HTTP/1.1 with 6/7. */
 export const builtinFetchUsesHttp2 = (bundledUndiciVersion: string | undefined) =>
