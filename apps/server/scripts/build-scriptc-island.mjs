@@ -39,8 +39,18 @@ const vpBin = NodeFS.existsSync(NodePath.join(repoRoot, "node_modules", ".bin", 
   ? NodePath.join(repoRoot, "node_modules", ".bin", "vp")
   : "vp";
 
-// 1. pack the server bundle (inlining undici for the island)
+// 1. pack the server bundle (inlining undici for the island). vp pack
+// rebuilds dist wholesale, so preserve the externally produced native pty
+// sidecar across the pack and restore it immediately afterwards.
+const sidecarPath = NodePath.join(distDir, "ptylib-sidecar");
+const preservedSidecarPath = NodePath.join(serverDir, ".scriptc-island-ptylib-sidecar");
+const hasSidecar = NodeFS.existsSync(sidecarPath);
+if (hasSidecar) NodeFS.copyFileSync(sidecarPath, preservedSidecarPath);
 run(vpBin, ["pack"], { T3_PACK_INLINE_UNDICI: "1" });
+if (hasSidecar) {
+  NodeFS.copyFileSync(preservedSidecarPath, sidecarPath);
+  NodeFS.rmSync(preservedSidecarPath, { force: true });
+}
 
 // 2. shape the island package tree
 const pkgDir = NodePath.join(stageDir, "node_modules", "t3-server");
