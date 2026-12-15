@@ -102,6 +102,7 @@ export type AntigravityAdapterV2RuntimeInput = Omit<
 export interface AntigravityAdapterV2Options {
   readonly instanceId: ProviderInstanceId;
   readonly selfInvocation: SelfInvocation;
+  readonly mcpCallInvocation?: SelfInvocation;
   readonly makeRuntime: (
     input: AntigravityAdapterV2RuntimeInput,
   ) => Effect.Effect<
@@ -452,6 +453,9 @@ export const makeAntigravityAdapterV2 = Effect.fn("makeAntigravityAdapterV2")(fu
     instanceId: options.instanceId,
     flavor: makeAntigravityAcpAdapterFlavor({ ...options, ...services }),
     selfInvocation: options.selfInvocation,
+    ...(options.mcpCallInvocation === undefined
+      ? {}
+      : { mcpCallInvocation: options.mcpCallInvocation }),
     ...(options.nativeLogging === undefined ? {} : { nativeLogging: options.nativeLogging }),
     ...(options.continuationRequests === undefined
       ? {}

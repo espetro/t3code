@@ -312,8 +312,11 @@ import("t3-server").catch((error) => {
 // downloads the client-dist artifact); without it the binary still boots and
 // serves the API, just not the web UI.
 const defaultClientDist = NodePath.join(repoRoot, "apps", "web", "dist");
-const clientDist = process.env.T3CODE_CLIENT_DIST ??
-  (NodeFS.existsSync(NodePath.join(defaultClientDist, "index.html")) ? defaultClientDist : undefined);
+const clientDist =
+  process.env.T3CODE_CLIENT_DIST ??
+  (NodeFS.existsSync(NodePath.join(defaultClientDist, "index.html"))
+    ? defaultClientDist
+    : undefined);
 if (
   clientDist !== undefined &&
   clientDist.length > 0 &&
@@ -502,6 +505,33 @@ if (process.env.T3_SCRIPT_CHATGPT_TOKEN_WORKER !== "0") {
   NodeFS.chmodSync(tokenWorkerOut, 0o755);
   console.log(
     `managed ChatGPT token worker: ${tokenWorkerOut} (${(NodeFS.statSync(tokenWorkerOut).size / 1048576).toFixed(1)}MB)`,
+  );
+}
+
+// ACP terminal fallback invokes acp-mcp-call once per tool use. The stdio
+// bridge stays in the island because it is a long-lived session process, but
+// the per-call client is a self-contained native HTTP/MCP exchange.
+if (process.env.T3_SCRIPT_ACP_CALL_WORKER !== "0") {
+  const acpCallWorkerOut = NodePath.join(distDir, "acp-mcp-call-worker-native");
+  run(
+    process.execPath,
+    [
+      scriptcCli,
+      "build",
+      NodePath.join(serverDir, "src/mcp/acp-mcp-call-worker.ts"),
+      `--optimization=${process.env.SCRIPTC_WORKER_OPTIMIZATION ?? "dev"}`,
+      "-o",
+      acpCallWorkerOut,
+    ],
+    {
+      SCRIPTC_LIBNODE:
+        process.env.SCRIPTC_LIBNODE ??
+        `${process.env.HOME}/.nvm/versions/node/v24.22.2/lib/node_modules/@scriptc/libnode-linux-x64-gnu`,
+    },
+  );
+  NodeFS.chmodSync(acpCallWorkerOut, 0o755);
+  console.log(
+    `ACP MCP call worker: ${acpCallWorkerOut} (${(NodeFS.statSync(acpCallWorkerOut).size / 1048576).toFixed(1)}MB)`,
   );
 }
 
