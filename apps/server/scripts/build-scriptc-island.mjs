@@ -477,3 +477,31 @@ if (process.env.T3_SCRIPT_WORKTREE_WORKER !== "0") {
     `worktree removal worker: ${worktreeWorkerOut} (${(NodeFS.statSync(worktreeWorkerOut).size / 1048576).toFixed(1)}MB)`,
   );
 }
+
+// Attachment text extraction is a frequent large-document user flow and was
+// previously charged the whole island server's boot cost for every file. Its
+// zip dependency still uses a Node island, but the worker boundary is now a
+// small sibling executable rather than the compatibility server itself.
+if (process.env.T3_SCRIPT_DOCUMENT_WORKER !== "0") {
+  const documentWorkerOut = NodePath.join(distDir, "document-text-worker-native");
+  run(
+    process.execPath,
+    [
+      scriptcCli,
+      "build",
+      NodePath.join(serverDir, "src/provider/document-text-worker.ts"),
+      `--optimization=${process.env.SCRIPTC_WORKER_OPTIMIZATION ?? "dev"}`,
+      "-o",
+      documentWorkerOut,
+    ],
+    {
+      SCRIPTC_LIBNODE:
+        process.env.SCRIPTC_LIBNODE ??
+        `${process.env.HOME}/.nvm/versions/node/v24.22.2/lib/node_modules/@scriptc/libnode-linux-x64-gnu`,
+    },
+  );
+  NodeFS.chmodSync(documentWorkerOut, 0o755);
+  console.log(
+    `document text worker: ${documentWorkerOut} (${(NodeFS.statSync(documentWorkerOut).size / 1048576).toFixed(1)}MB)`,
+  );
+}
