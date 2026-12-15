@@ -1,18 +1,7 @@
-// Build the full server as a scriptc binary with the entire bundle running in
-// an embedded Node island. Contrast with build-scriptc.ts (lean native entry +
-// compatibility fallback): here the island IS the full server, in-process,
-// and the compile takes seconds because the native closure is just the entry.
-//
-// Mechanism (probe-verified 2026-12-14, /tmp/island-probe):
-// - the vp-pack bundle is shaped as an npm package `t3-server`; the entry
-//   imports it dynamically (import() because the bundle is ESM-with-TLA)
-// - literal require()s in the entry force the compiler to island-embed the
-//   externals the bundle loads through rolldown's computed createRequire —
-//   platform packages embed their .node binaries whole
-// - the bundle's import.meta.main gate is stripped: imported as a library it
-//   would otherwise never run the CLI
-// - undici is inlined into the bundle for this build (pure JS; the compiler
-//   refuses it as a literal require) via T3_PACK_INLINE_UNDICI
+// Build the full server as a scriptc binary running in an embedded Node island.
+// The vp-pack bundle is shaped as an npm package and imported dynamically; literal
+// requires embed its native externals. The bundle's import.meta.main gate is stripped
+// because the island imports it as a library.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -157,21 +146,10 @@ if (NodeFS.existsSync(nodePtyPrebuilds)) {
   }
 }
 
-// 4. the entry: literal requires embed the externals; the dynamic import runs
-// the server. Pure-JS externals never reach the extraction (the compiler only
-// embeds .node-bearing packages wholesale), so the entry provisions them into
-// the extraction's node_modules itself before the import: the require cache
-// resolution of the bundle is physical to the extraction tree. Deps ship in
-// island-deps/ next to the binary; the extraction dir is found by scanning the
-// island cache for the embedded t3-server package.
-// Every closure package gets a literal require: that is what forces the
-// compiler to embed it into the island extraction, where the bundle's
-// computed requires then resolve it. The require executions themselves are
-// irrelevant (binary-only packages throw), hence the try/catch — but the
-// entry must typecheck clean: any SC0001 in the entry suppresses the island
-// classification and turns the embeds into hard SC1010 refusals.
-// Binary-only packages (main IS the .node/.so) refuse as literal requires;
-// requiring their package.json subpath still forces whole-package embedding.
+// 4. the entry: literal requires force closure packages into the island extraction;
+// their execution is irrelevant, hence the try/catch. undici and the web client ship
+// in island-deps/ beside the binary and are provisioned or served by server code.
+// Binary-only packages embed through their package.json subpath instead.
 const requireTargetOf = (name) => {
   const src = resolvePackageDir(name);
   if (src === undefined) return name;
@@ -190,61 +168,6 @@ const requires = closureNames
 NodeFS.writeFileSync(
   NodePath.join(stageDir, "entry.cjs"),
   `${requires}
-// undici compiles into the native binary through the compiler's own shim, so
-// it never lands in the island extraction — but the bundle's computed require
-// resolves physically inside the island. The entry provisions it from the
-// directory shipped beside the binary before the import. Target layout is
-// <cache>/<hash>/node_modules: extraction is flat, not mirrored.
-var path = require("node:path");
-var fs = require("node:fs");
-var os = require("node:os");
-// Provision the pieces that never reach the extraction: undici (compiles
-// through the compiler's native shim instead) and the web client (too big to
-// embed; the server resolves it at import.meta.dirname/client). Copying is
-// once per binary version: the extraction is content-keyed and persists.
-function provision() {
-  var base = path.join(path.dirname(process.execPath), "island-deps");
-  // two extraction roots: the shared cache (absolute-libnode builds) and the
-  // beside-the-executable pack (--libnode=beside), whose modules/ dir is the
-  // extraction target there.
-  // candidate node_modules dirs: cache-root entries are per-hash dirs that
-  // each hold a node_modules; the beside pack holds node_modules directly.
-  var nmCandidates = [path.join(process.execPath + ".libnode", "modules", "node_modules")];
-  var cacheRoot = path.join(os.homedir(), ".cache", "scriptc", "node-islands");
-  try {
-    var entries = fs.readdirSync(cacheRoot);
-    for (var e2 = 0; e2 < entries.length; e2++) {
-      nmCandidates.push(path.join(cacheRoot, entries[e2], "node_modules"));
-    }
-  } catch (e) {}
-  var hashes = nmCandidates;
-  // no statSync().isDirectory(): it has no scriptc lowering in the native
-  // entry — cpSync failure covers the missing-source case already.
-  var copyIfMissing = function (src, dest) {
-    try {
-      if (!fs.existsSync(dest)) {
-        fs.cpSync(src, dest, { recursive: true });
-      }
-    } catch (e) {}
-  };
-  for (var h = 0; h < hashes.length; h++) {
-    var nm = hashes[h];
-    if (!fs.existsSync(path.join(nm, "t3-server", "package.json"))) continue;
-    copyIfMissing(path.join(base, "undici"), path.join(nm, "undici"));
-    copyIfMissing(path.join(base, "client"), path.join(nm, "t3-server", "client"));
-  }
-}
-// the extraction is lazy per module: on a cold cache the t3-server tree only
-// appears when the import below triggers it, so provisioning retries while
-// the import races ahead. The bundle's own undici use is lazy too (first
-// outbound request), which is seconds into boot — the loop wins easily.
-var provisionRounds = 0;
-var provisionTimer = setInterval(function () {
-  provisionRounds++;
-  provision();
-  if (provisionRounds >= 60) clearInterval(provisionTimer);
-}, 150);
-provision();
 import("t3-server").catch((error) => {
   console.error(error);
   process.exitCode = 1;
@@ -252,7 +175,7 @@ import("t3-server").catch((error) => {
 `,
 );
 
-// ship the web client for the provisioning step when a dist is available:
+// ship the web client beside the binary when a dist is available:
 // T3CODE_CLIENT_DIST points at a built client directory (the release workflow
 // downloads the client-dist artifact); without it the binary still boots and
 // serves the API, just not the web UI.
@@ -277,7 +200,7 @@ if (
   stripMaps(clientOut);
 }
 
-// ship undici beside the binary for the entry provisioning step (see above)
+// ship undici beside the binary for the island runtime provisioning fallback
 const undiciSrc = resolvePackageDir("undici");
 if (undiciSrc !== undefined) {
   const undiciOut = NodePath.join(serverDir, "dist", "island-deps", "undici");
