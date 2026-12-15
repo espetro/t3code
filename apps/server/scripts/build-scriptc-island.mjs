@@ -128,6 +128,19 @@ for (const name of closureNames) {
   NodeFS.cpSync(NodeFS.realpathSync(src), dest, { recursive: true, verbatimSymlinks: false });
 }
 
+// This build targets linux-x64. node-pty ships every prebuild plus ~20MB of
+// Windows PDB debug symbols; embedding the whole package would carry all of
+// them into the linux artifact even though the runtime loader never probes
+// those directories.
+const nodePtyPrebuilds = NodePath.join(stageDir, "node_modules", "node-pty", "prebuilds");
+if (NodeFS.existsSync(nodePtyPrebuilds)) {
+  for (const entry of NodeFS.readdirSync(nodePtyPrebuilds)) {
+    if (entry !== "linux-x64") {
+      NodeFS.rmSync(NodePath.join(nodePtyPrebuilds, entry), { recursive: true, force: true });
+    }
+  }
+}
+
 // 4. the entry: literal requires embed the externals; the dynamic import runs
 // the server. Pure-JS externals never reach the extraction (the compiler only
 // embeds .node-bearing packages wholesale), so the entry provisions them into
