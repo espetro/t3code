@@ -616,6 +616,20 @@
   var electrobun = new Electroview({ rpc });
   console.log("[t3-bridge] preload alive");
   var bridgeRequest = (method, params) => electrobun.rpc.request.desktopBridge({ method, params });
+  var bytesToBase64 = (bytes) => {
+    let binary = "";
+    for (let index = 0;index < bytes.length; index += 32768) {
+      binary += String.fromCharCode(...bytes.subarray(index, index + 32768));
+    }
+    return btoa(binary);
+  };
+  var base64ToBytes = (encoded) => {
+    const binary = atob(encoded);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0;index < binary.length; index++)
+      bytes[index] = binary.charCodeAt(index);
+    return bytes;
+  };
   var subscribe = (event, listener) => {
     let listeners = listenersByEvent.get(event);
     if (listeners === undefined) {
@@ -691,8 +705,6 @@
     "cancelProviderAuthCallback",
     "startFileDrag",
     "openExternal",
-    "readMedia",
-    "writeClipboardPng",
     "checkSystemPermission",
     "openSystemSettings",
     "probeRemoteEditors",
@@ -733,6 +745,13 @@
       name,
       (listener) => subscribe(event, listener)
     ])),
+    readMedia: async (url) => {
+      const result = await bridgeRequest("readMedia", url);
+      if (result === null)
+        return null;
+      return { ...result, data: base64ToBytes(result.data) };
+    },
+    writeClipboardPng: (png) => bridgeRequest("writeClipboardPng", bytesToBase64(new Uint8Array(png))),
     cliCommand: {
       getState: () => bridgeRequest("cliCommand.getState", undefined),
       install: () => bridgeRequest("cliCommand.install", undefined),

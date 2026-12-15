@@ -124,6 +124,28 @@ const createWindow = (url: string) => {
   });
   setPreviewHost(activeWindow.id, activeWindow.webview.id);
   probeBridge();
+  if (process.env.T3_MEDIA_PROBE === "1") {
+    setTimeout(() => {
+      const request = activeWindow?.webview.rpc?.request as
+        | { evaluateJavascriptWithResponse?: (args: { script: string }) => Promise<unknown> }
+        | undefined;
+      const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+      void request
+        ?.evaluateJavascriptWithResponse?.({
+          script:
+            `return window.desktopBridge.writeClipboardPng(new Uint8Array(atob('${png}').split('').map(function(c){return c.charCodeAt(0)}))).then(function(){return 'write-ok'}).catch(function(e){return 'write-fail:'+String(e)});`,
+        })
+        .then((result) => log(`clipboard write probe: ${String(result)}`))
+        .catch((error: unknown) => log(`clipboard write probe failed: ${String(error)}`));
+      void request
+        ?.evaluateJavascriptWithResponse?.({
+          script:
+            "return window.desktopBridge.readMedia(location.origin + '/pair').then(function(r){return 'read:'+r.status+':'+r.data.constructor.name+':'+r.data.length}).catch(function(e){return 'read-fail:'+String(e)});",
+        })
+        .then((result) => log(`media read probe: ${String(result)}`))
+        .catch((error: unknown) => log(`media read probe failed: ${String(error)}`));
+    }, 11000);
+  }
   if (process.env.T3_PREVIEW_PROBE === "1") {
     // end-to-end preview selftest: inject a <webview> element into the page
     // and confirm the polyfill→shell round trip creates and positions a real

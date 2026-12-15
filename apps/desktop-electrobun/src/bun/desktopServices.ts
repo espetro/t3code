@@ -70,10 +70,16 @@ registerBridgeMethods({
       return {
         status: response.status,
         mimeType: response.headers.get("content-type") ?? "application/octet-stream",
-        data,
+        data: Buffer.from(data).toString("base64"),
       };
     } catch {
       return null;
     }
+  },
+  writeClipboardPng: (params) => {
+    if (typeof params !== "string" || params.length === 0) {
+      throw new Error("writeClipboardPng expects base64 PNG data");
+    }
+    Utils.clipboardWriteImage(new Uint8Array(Buffer.from(params, "base64")));
   },
 });

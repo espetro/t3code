@@ -51,6 +51,21 @@ console.log("[t3-bridge] preload alive");
 const bridgeRequest = (method: string, params: unknown): Promise<unknown> =>
   electrobun.rpc!.request.desktopBridge({ method, params }) as Promise<unknown>;
 
+const bytesToBase64 = (bytes: Uint8Array): string => {
+  let binary = "";
+  for (let index = 0; index < bytes.length; index += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+  }
+  return btoa(binary);
+};
+
+const base64ToBytes = (encoded: string): Uint8Array => {
+  const binary = atob(encoded);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+};
+
 interface BridgeEventListener {
   (payload: never): void;
 }
@@ -141,8 +156,6 @@ const invokeMethods = [
   "cancelProviderAuthCallback",
   "startFileDrag",
   "openExternal",
-  "readMedia",
-  "writeClipboardPng",
   "checkSystemPermission",
   "openSystemSettings",
   "probeRemoteEditors",
@@ -192,6 +205,17 @@ const bridge: Record<string, unknown> = {
       (listener: BridgeEventListener) => subscribe(event, listener),
     ]),
   ),
+  // Binary payloads need an explicit codec: electrobun RPC is JSON, where a
+  // Uint8Array would otherwise cross as an object of numeric keys.
+  readMedia: async (url: string) => {
+    const result = (await bridgeRequest("readMedia", url)) as
+      | { status: number; mimeType: string; data: string }
+      | null;
+    if (result === null) return null;
+    return { ...result, data: base64ToBytes(result.data) };
+  },
+  writeClipboardPng: (png: Uint8Array) =>
+    bridgeRequest("writeClipboardPng", bytesToBase64(new Uint8Array(png))),
   cliCommand: {
     getState: () => bridgeRequest("cliCommand.getState", undefined),
     install: () => bridgeRequest("cliCommand.install", undefined),
