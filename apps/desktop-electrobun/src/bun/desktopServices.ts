@@ -3,6 +3,7 @@
 
 import { Utils, Dock, Session } from "electrobun/main";
 import * as fs from "node:fs";
+import { spawnSync } from "node:child_process";
 import { registerBridgeMethods } from "./rpcDispatcher.ts";
 
 registerBridgeMethods({
@@ -45,6 +46,49 @@ registerBridgeMethods({
       };
     });
   },
+});
+
+
+// Linux has no macOS privacy-permission surface, WSL path translation, or
+// Chromium utility audio service. Answer those probes honestly instead of
+// failing loud; editor discovery is a real PATH probe for the remote-capable
+// editors the contract knows about.
+const REMOTE_EDITOR_COMMANDS: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ["cursor", ["cursor"]],
+  ["vscode", ["code"]],
+  ["vscode-insiders", ["code-insiders"]],
+  ["vscodium", ["codium"]],
+  ["zed", ["zeditor", "zed"]],
+  ["idea", ["idea"]],
+  ["aqua", ["aqua"]],
+  ["clion", ["clion"]],
+  ["datagrip", ["datagrip"]],
+  ["dataspell", ["dataspell"]],
+  ["goland", ["goland"]],
+  ["phpstorm", ["phpstorm"]],
+  ["pycharm", ["pycharm"]],
+  ["rider", ["rider"]],
+  ["rubymine", ["rubymine"]],
+  ["rustrover", ["rustrover"]],
+  ["webstorm", ["webstorm"]],
+];
+
+const commandAvailable = (command: string) =>
+  spawnSync("which", [command], { stdio: "ignore" }).status === 0;
+
+registerBridgeMethods({
+  getDatabaseMigrationProgress: () => null,
+  restartAudioService: () => false,
+  checkSystemPermission: () => false,
+  openSystemSettings: () => false,
+  toLocalBackendPath: (params) => {
+    const input = params as { backendId?: unknown; path?: unknown };
+    return typeof input?.path === "string" && input.path.length > 0 ? input.path : null;
+  },
+  probeRemoteEditors: () =>
+    REMOTE_EDITOR_COMMANDS.flatMap(([id, commands]) =>
+      commands.some(commandAvailable) ? [id] : [],
+    ),
 });
 
 // Batch: badge, media-read, zoom. Badge maps to the dock where the platform
