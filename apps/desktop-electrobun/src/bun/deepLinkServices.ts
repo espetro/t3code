@@ -20,7 +20,10 @@ const socketPath = join(
   `ai.t3code.app-${process.getuid?.() ?? 0}.sock`,
 );
 const appRoot = resolve(dirname(process.execPath), "..");
-const applicationsDir = join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "applications");
+const applicationsDir = join(
+  process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"),
+  "applications",
+);
 const desktopPath = join(applicationsDir, "ai.t3code.app-url.desktop");
 
 const isWebPageFile = (value: string) => /\.x?html?$/i.test(value);
@@ -145,8 +148,12 @@ export const registerLinuxUrlHandler = () => {
   void (async () => {
     await mkdir(applicationsDir, { recursive: true });
     await writeFile(desktopPath, content);
-    spawn("xdg-mime", ["default", "ai.t3code.app-url.desktop", "x-scheme-handler/t3code"], {
-      stdio: "ignore",
-    }).unref();
+    const registration = spawn(
+      "xdg-mime",
+      ["default", "ai.t3code.app-url.desktop", "x-scheme-handler/t3code"],
+      { stdio: "ignore" },
+    );
+    registration.on("error", () => undefined);
+    registration.unref();
   })().catch(() => undefined);
 };
