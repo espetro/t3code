@@ -730,6 +730,104 @@
   subscribe("window-fullscreen-state", (payload) => {
     windowFullscreenState = payload === true;
   });
+  var showDomContextMenu = (items, position) => new Promise((resolve) => {
+    if (!Array.isArray(items) || items.length === 0) {
+      resolve(null);
+      return;
+    }
+    let settled = false;
+    const finish = (value) => {
+      if (settled)
+        return;
+      settled = true;
+      cleanup();
+      resolve(value);
+    };
+    const root = document.createElement("div");
+    root.setAttribute("data-t3-context-menu", "");
+    root.style.cssText = "position:fixed;z-index:2147483647;min-width:220px;max-width:360px;padding:4px;" + "border:1px solid rgba(128,128,128,.45);border-radius:8px;background:Canvas;" + "color:CanvasText;box-shadow:0 12px 32px rgba(0,0,0,.28);font:13px system-ui;user-select:none";
+    const x = Math.max(4, Math.min(position?.x ?? 0, window.innerWidth - 240));
+    const y = Math.max(4, Math.min(position?.y ?? 0, window.innerHeight - 120));
+    root.style.left = `${x}px`;
+    root.style.top = `${y}px`;
+    const itemButton = (item, depth) => {
+      if (item.separatorBefore) {
+        const separator = document.createElement("div");
+        separator.style.cssText = "height:1px;margin:4px 6px;background:rgba(128,128,128,.35)";
+        root.appendChild(separator);
+      }
+      const row = document.createElement("button");
+      row.type = "button";
+      row.disabled = item.disabled === true || item.header === true;
+      row.style.cssText = `display:flex;align-items:center;gap:8px;width:100%;box-sizing:border-box;border:0;border-radius:5px;` + `padding:6px 8px 6px ${8 + depth * 16}px;background:transparent;color:inherit;text-align:left;font:inherit;` + (row.disabled ? "opacity:.48" : "cursor:default") + (item.destructive === true ? ";color:#d43d3d" : "");
+      if (item.checked === true) {
+        const check = document.createElement("span");
+        check.textContent = "✓";
+        check.style.width = "14px";
+        row.appendChild(check);
+      } else if (item.iconImage !== undefined) {
+        const icon = document.createElement("img");
+        icon.src = item.iconImage;
+        icon.style.cssText = "width:14px;height:14px;object-fit:contain";
+        row.appendChild(icon);
+      } else {
+        const spacer = document.createElement("span");
+        spacer.style.width = "14px";
+        row.appendChild(spacer);
+      }
+      const label = document.createElement("span");
+      label.textContent = item.label;
+      label.style.cssText = "flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
+      row.appendChild(label);
+      if (item.detail !== undefined) {
+        const detail = document.createElement("span");
+        detail.textContent = item.detail;
+        detail.style.cssText = "opacity:.55;font-size:11px;margin-left:16px";
+        row.appendChild(detail);
+      }
+      if (item.children !== undefined && item.children.length > 0) {
+        const arrow = document.createElement("span");
+        arrow.textContent = "›";
+        row.appendChild(arrow);
+      }
+      row.addEventListener("mouseenter", () => {
+        if (!row.disabled)
+          row.style.background = "color-mix(in srgb, Highlight 18%, transparent)";
+      });
+      row.addEventListener("mouseleave", () => {
+        row.style.background = "transparent";
+      });
+      row.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (row.disabled)
+          return;
+        if (item.children === undefined || item.children.length === 0)
+          finish(item.id);
+      });
+      root.appendChild(row);
+      for (const child of item.children ?? [])
+        itemButton(child, depth + 1);
+    };
+    for (const item of items)
+      itemButton(item, 0);
+    const onPointerDown = (event) => {
+      if (!root.contains(event.target))
+        finish(null);
+    };
+    const onKeyDown = (event) => {
+      if (event.key === "Escape")
+        finish(null);
+    };
+    const cleanup = () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+      root.remove();
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    document.documentElement.appendChild(root);
+  });
   var bridge = {
     connectConfig: null,
     getClientPlatform: () => clientPlatform,
@@ -756,6 +854,10 @@
       return { ...result, data: base64ToBytes(result.data) };
     },
     writeClipboardPng: (png) => bridgeRequest("writeClipboardPng", bytesToBase64(new Uint8Array(png))),
+    showContextMenu: (itemsOrArgs, position) => {
+      const args = Array.isArray(itemsOrArgs) && itemsOrArgs.length > 0 && Array.isArray(itemsOrArgs[0]) ? itemsOrArgs : [itemsOrArgs, position];
+      return showDomContextMenu(args[0] ?? [], args[1]);
+    },
     cliCommand: {
       getState: () => bridgeRequest("cliCommand.getState", undefined),
       install: () => bridgeRequest("cliCommand.install", undefined),
