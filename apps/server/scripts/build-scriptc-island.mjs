@@ -501,7 +501,10 @@ const generateCompileCacheSeed = () => {
           for (const file of NodeFS.readdirSync(runtimeDir)) {
             if (!/^[a-f0-9]{8}$/.test(file)) continue;
             const source = NodePath.join(runtimeDir, file);
-            NodeFS.copyFileSync(source, NodePath.join(seedOut, file));
+            const target = NodePath.join(seedOut, file);
+            NodeFS.copyFileSync(source, target);
+            // mkstemp cache entries are owner-only; packaged bytecode is not private.
+            NodeFS.chmodSync(target, 0o644);
             copied += 1;
             bytes += NodeFS.statSync(source).size;
           }
