@@ -25,7 +25,8 @@ import { chatGptModels } from "../CodexChatGptModels.ts";
 import { makeCodexManagedRuntime } from "../CodexManagedRuntime.ts";
 import { CodexInstallationError, type CodexExecutable } from "../CodexInstallation.ts";
 import { ProviderDriverError } from "../Errors.ts";
-import { createCodexAdapterV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import type { CodexAdapterV2DriverEnv } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { makeLazyProviderAdapterV2 } from "../LazyProviderAdapter.ts";
 import {
   checkCodexProviderStatus,
   makePendingCodexProvider,
@@ -338,21 +339,24 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
   // Launch settings bind the refresh command to the signed-in profile. The registry
   // already wraps openSession in withAccess, so resolve without re-entering it.
   const models = snapshot.getSnapshot.pipe(Effect.map((value) => value.models));
-  const orchestrationAdapter = yield* createCodexAdapterV2(input, {
-    onUsageLimits: (update) => snapshot.applyUsageLimits(update),
-    models,
-    resolveRuntime: runtime.resolve,
-  }).pipe(
-    Effect.mapError(
-      (cause) =>
-        new ProviderDriverError({
-          driver: DRIVER,
-          instanceId,
-          detail: "Failed to build Codex orchestration adapter.",
-          cause,
-        }),
-    ),
+  const adapterContext = yield* Effect.context<CodexAdapterV2DriverEnv | Scope.Scope>();
+  const loadOrchestrationAdapter = yield* Effect.cached(
+    Effect.gen(function* () {
+      const adapterModule = yield* Effect.promise(
+        () => import("../../orchestration-v2/Adapters/CodexAdapterV2.ts"),
+      );
+      return yield* adapterModule.createCodexAdapterV2(input, {
+        onUsageLimits: (update) => snapshot.applyUsageLimits(update),
+        models,
+        resolveRuntime: runtime.resolve,
+      });
+    }).pipe(Effect.provide(adapterContext)),
   );
+  const orchestrationAdapter = makeLazyProviderAdapterV2({
+    instanceId,
+    driver: DRIVER,
+    load: loadOrchestrationAdapter,
+  });
   const nativeGeneration = yield* makeCodexTextGeneration(
     config,
     undefined,
