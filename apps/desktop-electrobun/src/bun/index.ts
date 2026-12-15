@@ -9,6 +9,7 @@ import "./stateServices.ts";
 import "./desktopServices.ts";
 import "./updateServices.ts";
 import "./providerAuthServices.ts";
+import "./cliCommandServices.ts";
 import { setMainWindow } from "./windowServices.ts";
 import { setPreviewHost, previewTabCount } from "./previewService.ts";
 
