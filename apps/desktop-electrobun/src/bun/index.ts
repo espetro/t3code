@@ -2,6 +2,7 @@ import Electrobun, { BrowserWindow, BrowserView } from "electrobun/main";
 import { spawn, type ChildProcess } from "node:child_process";
 import * as path from "node:path";
 import * as fs from "node:fs";
+import { pathToFileURL } from "node:url";
 import { dispatchBridgeRequest, registerBridgeEmitter } from "./rpcDispatcher.ts";
 import type { BridgeRPC } from "../shared/bridgeSchema.ts";
 import "./shellServices.ts";
@@ -10,6 +11,9 @@ import "./desktopServices.ts";
 import "./updateServices.ts";
 import "./providerAuthServices.ts";
 import "./cliCommandServices.ts";
+import { receiveWebLink } from "./webLinksServices.ts";
+import { promptLinkAppPath } from "@t3tools/shared/promptLinks";
+import { readPairingAppLink } from "@t3tools/shared/remote";
 import { setMainWindow } from "./windowServices.ts";
 import { setPreviewHost, previewTabCount } from "./previewService.ts";
 
@@ -229,6 +233,20 @@ const spawnServer = () => {
     server = null;
   });
 };
+
+const isWebPageFile = (value: string) => /\.x?html?$/i.test(value);
+const isWebLink = (value: string) => {
+  try {
+    const protocol = new URL(value).protocol;
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
+};
+for (const argument of process.argv.slice(2)) {
+  if (isWebLink(argument) || promptLinkAppPath(argument) !== null || readPairingAppLink(argument) !== null) receiveWebLink(argument);
+  else if (path.isAbsolute(argument) && isWebPageFile(argument)) receiveWebLink(pathToFileURL(argument).toString());
+}
 
 if (pairUrl !== null) {
   createWindow(pairUrl);
