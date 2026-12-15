@@ -1,6 +1,8 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- the lookup worker process is an external runtime boundary.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeDns from "node:dns";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import type * as NodeNet from "node:net";
 import * as NodeReadline from "node:readline";
 import * as NodeURL from "node:url";
@@ -113,9 +115,16 @@ export const makeWorkerResolver = (host: {
   };
 
   const start = (): RunningWorker => {
+    // The compatibility server executable boots its whole module graph even
+    // for this stdin/stdout worker. Prefer the sibling native lowering when
+    // the packaged server ships it; the wire protocol is unchanged.
+    const nativeWorker = host.isExecutable
+      ? NodePath.join(NodePath.dirname(host.executable), "peer-name-lookup-worker-native")
+      : undefined;
+    const useNativeWorker = nativeWorker !== undefined && NodeFS.existsSync(nativeWorker);
     const started = NodeChildProcess.spawn(
-      host.executable,
-      [...(host.isExecutable ? [] : [entry]), "__peer-name-lookup"],
+      useNativeWorker ? nativeWorker : host.executable,
+      useNativeWorker ? [] : [...(host.isExecutable ? [] : [entry]), "__peer-name-lookup"],
       {
         stdio: ["pipe", "pipe", "ignore"],
         windowsHide: true,

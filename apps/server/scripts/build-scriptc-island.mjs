@@ -423,3 +423,31 @@ if (process.env.T3_SCRIPT_CLAUDE_WORKER !== "0") {
     `claude history worker: ${packagedWorker} (${(NodeFS.statSync(packagedWorker).size / 1048576).toFixed(1)}MB)`,
   );
 }
+
+// Peer DNS lookup is another stdin/stdout process boundary, but unlike the
+// Claude worker it uses only node builtins. Compiling the entry directly
+// keeps it fully native and avoids the island boot cost of re-entering the
+// compatibility server for every resolver worker.
+if (process.env.T3_SCRIPT_PEER_WORKER !== "0") {
+  const peerWorkerOut = NodePath.join(distDir, "peer-name-lookup-worker-native");
+  run(
+    process.execPath,
+    [
+      scriptcCli,
+      "build",
+      NodePath.join(serverDir, "src/peer/peer-name-lookup-worker.ts"),
+      `--optimization=${process.env.SCRIPTC_WORKER_OPTIMIZATION ?? "dev"}`,
+      "-o",
+      peerWorkerOut,
+    ],
+    {
+      SCRIPTC_LIBNODE:
+        process.env.SCRIPTC_LIBNODE ??
+        `${process.env.HOME}/.nvm/versions/node/v24.22.2/lib/node_modules/@scriptc/libnode-linux-x64-gnu`,
+    },
+  );
+  NodeFS.chmodSync(peerWorkerOut, 0o755);
+  console.log(
+    `peer lookup worker: ${peerWorkerOut} (${(NodeFS.statSync(peerWorkerOut).size / 1048576).toFixed(1)}MB)`,
+  );
+}
