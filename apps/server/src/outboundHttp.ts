@@ -6,14 +6,16 @@ import type * as Undici from "undici";
 import { provisionIslandModule } from "./islandDeps.ts";
 
 // undici is external to the CLI bundle; Node single-executables can load it from disk only with require.
+// Provision before resolving: a visible outside node_modules copy can otherwise enter
+// Node's path cache before the island guard rejects it, hiding the provisioned copy.
 const requireUndici = NodeModule.createRequire(import.meta.url);
+let undiciProvisioningAttempted = false;
 export const loadUndici = () => {
-  try {
-    return requireUndici("undici") as typeof Undici;
-  } catch (error) {
-    if (!provisionIslandModule("undici")) throw error;
-    return requireUndici("undici") as typeof Undici;
+  if (!undiciProvisioningAttempted) {
+    provisionIslandModule("undici");
+    undiciProvisioningAttempted = true;
   }
+  return requireUndici("undici") as typeof Undici;
 };
 
 /** Node 26 bundles h2-capable undici 8; Node 22/24 and Electron stay on HTTP/1.1 with 6/7. */
