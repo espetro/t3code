@@ -315,6 +315,7 @@ const spawnServer = async () => {
       ...process.env,
       T3_PTY_ADAPTER: process.env.T3_PTY_ADAPTER ?? "sidecar",
       SCRIPTC_NODE_MAX_SEMI_SPACE_SIZE: process.env.SCRIPTC_NODE_MAX_SEMI_SPACE_SIZE ?? "4",
+      MALLOC_ARENA_MAX: process.env.MALLOC_ARENA_MAX ?? "1",
     },
     stdio: [...stdio],
   });
