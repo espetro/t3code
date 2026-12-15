@@ -6,6 +6,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
+import * as NodeZlib from "node:zlib";
 
 const serverDir = NodePath.resolve(NodeURL.fileURLToPath(new URL("..", import.meta.url)));
 const repoRoot = NodePath.resolve(serverDir, "../..");
@@ -153,9 +154,44 @@ const stripPackageNoise = (dir) => {
   for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
     const full = NodePath.join(dir, entry.name);
     if (entry.isDirectory()) stripPackageNoise(full);
-    else if (entry.name.endsWith(".map") || entry.name.endsWith(".d.ts"))
+    else if (entry.name.endsWith(".map") || /\.d\.[cm]?ts$/.test(entry.name))
       NodeFS.rmSync(full, { force: true });
   }
+};
+
+const moduleArchiveName = (name) => `${encodeURIComponent(name)}.pack`;
+const archivePackage = (src, dest) => {
+  const entries = [];
+  const chunks = [];
+  let offset = 0;
+  const walk = (dir, relative) => {
+    for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    )) {
+      const full = NodePath.join(dir, entry.name);
+      const rel = relative === "" ? entry.name : `${relative}/${entry.name}`;
+      if (entry.isDirectory()) {
+        entries.push({ p: rel, t: "d" });
+        walk(full, rel);
+      } else if (entry.isFile()) {
+        const data = NodeFS.readFileSync(full);
+        const stat = NodeFS.statSync(full);
+        entries.push({ p: rel, t: "f", m: stat.mode & 0o777, o: offset, s: data.length });
+        chunks.push(data);
+        offset += data.length;
+      }
+    }
+  };
+  walk(NodeFS.realpathSync(src), "");
+  const manifest = Buffer.from(JSON.stringify(entries));
+  const header = Buffer.alloc(12);
+  header.write("T3PACK01", 0, "utf8");
+  header.writeUInt32LE(manifest.length, 8);
+  const packed = NodeZlib.zstdCompressSync(Buffer.concat([header, manifest, ...chunks]), {
+    params: { [NodeZlib.constants.ZSTD_c_compressionLevel]: 19 },
+  });
+  NodeFS.mkdirSync(NodePath.dirname(dest), { recursive: true });
+  NodeFS.writeFileSync(dest, packed);
 };
 
 const embedded = collectClosure(EMBED_PACKAGES);
@@ -218,6 +254,32 @@ NodeFS.rmSync(NodePath.join(runtimeOutRoot, "playwright-core", "lib", "vite"), {
   recursive: true,
   force: true,
 });
+
+// Node never selects zod's `@zod/source` export condition; the TypeScript
+// sources are larger than the runtime builds.
+NodeFS.rmSync(NodePath.join(runtimeOutRoot, "zod", "src"), { recursive: true, force: true });
+
+// Keep the lazy payload compressed on disk. XZ compresses the release tarball either
+// way, but raw modules would otherwise double the installed footprint before first use.
+for (const entry of NodeFS.readdirSync(runtimeOutRoot, { withFileTypes: true })) {
+  if (!entry.isDirectory()) continue;
+  if (!entry.name.startsWith("@")) {
+    const source = NodePath.join(runtimeOutRoot, entry.name);
+    if (!NodeFS.existsSync(NodePath.join(source, "package.json"))) continue;
+    archivePackage(source, NodePath.join(runtimeOutRoot, moduleArchiveName(entry.name)));
+    NodeFS.rmSync(source, { recursive: true, force: true });
+    continue;
+  }
+  const scopeDir = NodePath.join(runtimeOutRoot, entry.name);
+  for (const scoped of NodeFS.readdirSync(scopeDir)) {
+    const name = `${entry.name}/${scoped}`;
+    const source = NodePath.join(scopeDir, scoped);
+    if (!NodeFS.existsSync(NodePath.join(source, "package.json"))) continue;
+    archivePackage(source, NodePath.join(runtimeOutRoot, moduleArchiveName(name)));
+    NodeFS.rmSync(source, { recursive: true, force: true });
+  }
+  NodeFS.rmSync(scopeDir, { recursive: true, force: true });
+}
 
 // 4. literal requires force the native external closure into the island extraction;
 // their execution is irrelevant. Binary-only packages embed through package.json.
