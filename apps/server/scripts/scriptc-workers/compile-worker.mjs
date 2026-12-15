@@ -29,6 +29,42 @@ if (!NodePath.resolve(outDir).startsWith(NodePath.resolve(serverRoot))) {
 }
 NodeFS.mkdirSync(outDir, { recursive: true });
 
+// effect's npm payload carries its TypeScript sources, declarations,
+// sourcemaps and docs (~87MB). Only dist/**/*.js executes, and the worker
+// embeds every byte it extracts, so stage a runtime-only copy
+// where module resolution finds it before the workspace store.
+const serverRequire = NodeModule.createRequire(new URL("../../package.json", import.meta.url));
+try {
+  const effectPkg = serverRequire.resolve("effect/package.json");
+  const effectSrc = NodePath.dirname(effectPkg);
+  const effectOut = NodePath.join(outDir, "node_modules", "effect");
+  NodeFS.mkdirSync(NodePath.join(effectOut, "dist"), { recursive: true });
+  NodeFS.copyFileSync(effectPkg, NodePath.join(effectOut, "package.json"));
+  for (const file of ["LICENSE", "README.md"]) {
+    const src = NodePath.join(effectSrc, file);
+    if (NodeFS.existsSync(src)) NodeFS.copyFileSync(src, NodePath.join(effectOut, file));
+  }
+  const copyJs = (dir) => {
+    for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
+      const src = NodePath.join(dir, entry.name);
+      const dest = NodePath.join(
+        effectOut,
+        "dist",
+        NodePath.relative(NodePath.join(effectSrc, "dist"), src),
+      );
+      if (entry.isDirectory()) {
+        NodeFS.mkdirSync(dest, { recursive: true });
+        copyJs(src);
+      } else if (entry.name.endsWith(".js")) {
+        NodeFS.copyFileSync(src, dest);
+      }
+    }
+  };
+  copyJs(NodePath.join(effectSrc, "dist"));
+} catch {
+  console.warn("effect runtime-only staging failed; using the workspace package");
+}
+
 const externals = [
   "@anthropic-ai/claude-agent-sdk",
   "effect",
@@ -86,7 +122,8 @@ NodeFS.writeFileSync(
   }),
 );
 
-const outBin = `${outDir}/worker-native`;
+const workerBaseName = NodePath.basename(entry).replace(/\.[^.]*$/, "");
+const outBin = `${outDir}/${workerBaseName}-native`;
 NodeChildProcess.execFileSync(
   process.execPath,
   [scriptcCli, "build", "bundle.cjs", "--optimization=dev", "-o", outBin],

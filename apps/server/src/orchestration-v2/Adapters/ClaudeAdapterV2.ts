@@ -1749,15 +1749,30 @@ const runClaudeWorker = Effect.fn("runClaudeWorker")(function* (input: {
         ),
       ];
   const executablePath = yield* HostProcess.ExecutablePath;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const nativeWorkerPath = path.join(path.dirname(executablePath), "claude-history-worker-native");
+  const useNativeWorker =
+    (yield* HostProcess.IsExecutable) &&
+    (yield* fileSystem.exists(nativeWorkerPath).pipe(Effect.orElseSucceed(() => false)));
+  const spawnedExecutable = useNativeWorker ? nativeWorkerPath : executablePath;
   const result = yield* spawnAndCollect(
-    executablePath,
+    spawnedExecutable,
     ChildProcess.make(
-      executablePath,
-      [...workerArguments, input.method, input.sessionId, encodeClaudeJson(input.options ?? {})],
+      spawnedExecutable,
+      [
+        ...(useNativeWorker ? [] : workerArguments),
+        input.method,
+        input.sessionId,
+        encodeClaudeJson(input.options ?? {}),
+      ],
       {
         env: {
           ...input.environment,
           ELECTRON_RUN_AS_NODE: "1",
+          // The worker reuses the server executable's libnode pack.
+          ...(useNativeWorker
+            ? { SCRIPTC_LIBNODE: input.environment.SCRIPTC_LIBNODE ?? `${executablePath}.libnode` }
+            : {}),
         },
       },
     ),
@@ -1978,6 +1993,7 @@ export const layerQueryRunner: Layer.Layer<
           Effect.flatMap(decodeClaudeHistoryMessages),
           Effect.mapError((cause) => queryRunnerError(cause, "getSessionMessages")),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, path),
         );
         const boundary =
@@ -2553,6 +2569,7 @@ export const layerQueryRunner: Layer.Layer<
             })
           : forkClaudeSessionInWorker(input).pipe(
               Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
               Effect.provideService(Path.Path, path),
             );
         const result = yield* fork.pipe(
@@ -16628,6 +16645,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               pdfReservation,
             }).pipe(
               Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
               Effect.provideService(Path.Path, path),
             );
             // Notes this turn's prompt or an earlier steer already carried are not sent again.

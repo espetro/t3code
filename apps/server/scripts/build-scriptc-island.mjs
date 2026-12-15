@@ -78,7 +78,13 @@ NodeFS.writeFileSync(binPath, bin);
 
 // 3. copy the external packages the bundle loads from disk, resolving them
 // through the server's own node_modules (pnpm symlinks)
-const EMBED_PACKAGES = ["@ff-labs/fff-node", "ffi-rs", "koffi", "@koromix/koffi-linux-x64", "node-pty"];
+const EMBED_PACKAGES = [
+  "@ff-labs/fff-node",
+  "ffi-rs",
+  "koffi",
+  "@koromix/koffi-linux-x64",
+  "node-pty",
+];
 const serverNodeModules = NodePath.join(serverDir, "node_modules");
 // Platform packages are transitive (koffi ships them per-platform); resolve
 // through the pnpm store when the hoist does not link them at the top level.
@@ -178,7 +184,9 @@ const requireTargetOf = (name) => {
   }
   return name;
 };
-const requires = closureNames.map((name) => `require(${JSON.stringify(requireTargetOf(name))});`).join("\n");
+const requires = closureNames
+  .map((name) => `require(${JSON.stringify(requireTargetOf(name))});`)
+  .join("\n");
 NodeFS.writeFileSync(
   NodePath.join(stageDir, "entry.cjs"),
   `${requires}
@@ -249,7 +257,11 @@ import("t3-server").catch((error) => {
 // downloads the client-dist artifact); without it the binary still boots and
 // serves the API, just not the web UI.
 const clientDist = process.env.T3CODE_CLIENT_DIST;
-if (clientDist !== undefined && clientDist.length > 0 && NodeFS.existsSync(NodePath.join(clientDist, "index.html"))) {
+if (
+  clientDist !== undefined &&
+  clientDist.length > 0 &&
+  NodeFS.existsSync(NodePath.join(clientDist, "index.html"))
+) {
   const clientOut = NodePath.join(serverDir, "dist", "island-deps", "client");
   NodeFS.rmSync(clientOut, { recursive: true, force: true });
   NodeFS.mkdirSync(clientOut, { recursive: true });
@@ -271,7 +283,10 @@ if (undiciSrc !== undefined) {
   const undiciOut = NodePath.join(serverDir, "dist", "island-deps", "undici");
   NodeFS.rmSync(undiciOut, { recursive: true, force: true });
   NodeFS.mkdirSync(NodePath.dirname(undiciOut), { recursive: true });
-  NodeFS.cpSync(NodeFS.realpathSync(undiciSrc), undiciOut, { recursive: true, verbatimSymlinks: false });
+  NodeFS.cpSync(NodeFS.realpathSync(undiciSrc), undiciOut, {
+    recursive: true,
+    verbatimSymlinks: false,
+  });
 }
 NodeFS.writeFileSync(
   NodePath.join(stageDir, "tsconfig.json"),
@@ -298,10 +313,10 @@ run(
     "build",
     NodePath.join(stageDir, "entry.cjs"),
     `--optimization=${process.env.SCRIPTC_OPTIMIZATION ?? "dev"}`,
-    // record the libnode pack as beside-the-executable (the compiler copies
-    // it there) so the shipped binary is self-contained — the default records
-    // the build host's own install path, which exists nowhere else.
-    `--libnode=${process.env.SCRIPTC_LIBNODE_MODE ?? "beside"}`,
+    // Record the pack relative to the executable without selecting the
+    // compiler's beside module layout: the modules stay embedded and extract
+    // once per content hash instead of hashing on every start.
+    `--libnode=${process.env.SCRIPTC_LIBNODE_RECORD ?? `$ORIGIN/${NodePath.basename(out)}.libnode`}`,
     "-o",
     out,
   ],
@@ -311,4 +326,43 @@ run(
       `${process.env.HOME}/.nvm/versions/node/v24.22.2/lib/node_modules/@scriptc/libnode-linux-x64-gnu`,
   },
 );
+const libnodeRecord =
+  process.env.SCRIPTC_LIBNODE_RECORD ?? `$ORIGIN/${NodePath.basename(out)}.libnode`;
+if (libnodeRecord.startsWith("$ORIGIN/")) {
+  const libnodeSource =
+    process.env.SCRIPTC_LIBNODE ??
+    `${process.env.HOME}/.nvm/versions/node/v24.22.2/lib/node_modules/@scriptc/libnode-linux-x64-gnu`;
+  const libnodeOut = `${out}.libnode`;
+  NodeFS.rmSync(libnodeOut, { recursive: true, force: true });
+  NodeFS.cpSync(libnodeSource, libnodeOut, { recursive: true, verbatimSymlinks: false });
+}
 console.log(`island binary: ${out} (${(NodeFS.statSync(out).size / 1048576).toFixed(1)}MB)`);
+
+// Claude history already has a process boundary and a JSON argv/stdout wire,
+// so it lowers to a sibling native worker without changing the adapter
+// contract. The adapter points the worker at the server's libnode pack.
+if (process.env.T3_SCRIPT_CLAUDE_WORKER !== "0") {
+  const workerStage = NodePath.join(serverDir, ".scriptc-worker-claude");
+  const workerOut = NodePath.join(workerStage, "claude-history-worker-native");
+  NodeFS.rmSync(workerStage, { recursive: true, force: true });
+  run(
+    process.execPath,
+    [
+      NodePath.join(serverDir, "scripts/scriptc-workers/compile-worker.mjs"),
+      NodePath.join(serverDir, "src/claude-history-worker.ts"),
+      workerStage,
+    ],
+    {
+      SCRIPTC_CLI: scriptcCli,
+      SCRIPTC_LIBNODE:
+        process.env.SCRIPTC_LIBNODE ??
+        `${process.env.HOME}/.nvm/versions/node/v24.22.2/lib/node_modules/@scriptc/libnode-linux-x64-gnu`,
+    },
+  );
+  const packagedWorker = NodePath.join(distDir, "claude-history-worker-native");
+  NodeFS.copyFileSync(workerOut, packagedWorker);
+  NodeFS.chmodSync(packagedWorker, 0o755);
+  console.log(
+    `claude history worker: ${packagedWorker} (${(NodeFS.statSync(packagedWorker).size / 1048576).toFixed(1)}MB)`,
+  );
+}
