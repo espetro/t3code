@@ -20,8 +20,15 @@ export default {
       "../server/dist/t3-island": "bin/t3-island",
       "../server/dist/island-deps": "bin/island-deps",
       "../server/dist/t3-island.libnode": "bin/t3-island.libnode",
+      "../server/dist/acp-mcp-call-worker-native": "bin/acp-mcp-call-worker-native",
       "../server/dist/claude-history-worker-native": "bin/claude-history-worker-native",
+      "../server/dist/document-text-worker-native": "bin/document-text-worker-native",
+      "../server/dist/managed-chatgpt-token-worker-native":
+        "bin/managed-chatgpt-token-worker-native",
+      "../server/dist/peer-name-lookup-worker-native": "bin/peer-name-lookup-worker-native",
       "../server/dist/ptylib-sidecar": "bin/ptylib-sidecar",
+      "../server/dist/remove-worktree-contents-worker-native":
+        "bin/remove-worktree-contents-worker-native",
       "dist-preload/bridge.js": "bin/bridge-preload.js",
     },
     mac: { bundleCEF: false },

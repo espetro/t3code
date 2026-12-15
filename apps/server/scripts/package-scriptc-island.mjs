@@ -12,8 +12,13 @@ const platform = `${process.platform}-${process.arch}`;
 const libnode = NodePath.join(distDir, "t3-island.libnode");
 const required = [
   "t3-island",
+  "acp-mcp-call-worker-native",
   "claude-history-worker-native",
+  "document-text-worker-native",
+  "managed-chatgpt-token-worker-native",
+  "peer-name-lookup-worker-native",
   "ptylib-sidecar",
+  "remove-worktree-contents-worker-native",
   "island-deps/undici/package.json",
 ];
 for (const file of required) {
@@ -59,8 +64,13 @@ const stageServer = (name, slim) => {
   NodeFS.mkdirSync(stage, { recursive: true });
   for (const relative of [
     "t3-island",
+    "acp-mcp-call-worker-native",
     "claude-history-worker-native",
+    "document-text-worker-native",
+    "managed-chatgpt-token-worker-native",
+    "peer-name-lookup-worker-native",
     "ptylib-sidecar",
+    "remove-worktree-contents-worker-native",
     "island-deps",
   ]) {
     copy(relative, stage);
