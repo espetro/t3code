@@ -9,12 +9,14 @@
 // is emulated.
 
 type BridgeRequest = (method: string, params: unknown) => Promise<unknown>;
+type Subscribe = (event: string, listener: (payload: never) => void) => () => void;
 
 interface AttachResult {
   webContentsId: number;
 }
 
 const trackedElements = new WeakSet<Element>();
+const elementsByTabId = new Map<string, Element>();
 
 const tabIdFor = (el: Element): string | null => {
   const container = el.closest("[data-preview-viewport]");
@@ -31,7 +33,7 @@ const rectFor = (el: Element) => {
   };
 };
 
-export const installWebviewPolyfill = (bridgeRequest: BridgeRequest) => {
+export const installWebviewPolyfill = (bridgeRequest: BridgeRequest, subscribe: Subscribe) => {
   // Unknown elements are inline in WebKit; Chromium's <webview> is a replaced
   // element where width and height apply. Preserve that layout behavior or
   // the shell mirrors a 1×1 view.
@@ -43,6 +45,7 @@ export const installWebviewPolyfill = (bridgeRequest: BridgeRequest) => {
     const tabId = tabIdFor(el);
     if (tabId === null) return;
     trackedElements.add(el);
+    elementsByTabId.set(tabId, el);
     const url = el.getAttribute("src");
     try {
       const result = (await bridgeRequest("previewAttach", {
@@ -71,6 +74,7 @@ export const installWebviewPolyfill = (bridgeRequest: BridgeRequest) => {
     let lastRect = rectFor(el);
     const push = () => {
       if (!el.isConnected) {
+        elementsByTabId.delete(tabId);
         void bridgeRequest("previewDetach", { tabId });
         observer.disconnect();
         return;
@@ -102,6 +106,15 @@ export const installWebviewPolyfill = (bridgeRequest: BridgeRequest) => {
       push();
     }, 500);
   };
+
+  subscribe("preview-guest-pointer-down", ((payload: { tabId?: unknown }) => {
+    if (typeof payload?.tabId !== "string") return;
+    const el = elementsByTabId.get(payload.tabId);
+    if (el === undefined) return;
+    const event = new Event("ipc-message");
+    Object.defineProperty(event, "channel", { value: "preview:pointer-down" });
+    el.dispatchEvent(event);
+  }) as (payload: never) => void);
 
   const scan = () => {
     for (const el of document.querySelectorAll("webview")) {

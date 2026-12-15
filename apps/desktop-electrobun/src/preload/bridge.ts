@@ -427,4 +427,4 @@ const bridge: Record<string, unknown> = {
 
 (window as unknown as { desktopBridge: unknown }).desktopBridge = bridge;
 
-installWebviewPolyfill(bridgeRequest);
+installWebviewPolyfill(bridgeRequest, subscribe);

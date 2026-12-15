@@ -507,6 +507,7 @@
 
   // src/preload/webviewPolyfill.ts
   var trackedElements = new WeakSet;
+  var elementsByTabId = new Map;
   var tabIdFor = (el) => {
     const container = el.closest("[data-preview-viewport]");
     return container === null ? null : container.getAttribute("data-preview-viewport");
@@ -520,7 +521,7 @@
       height: Math.max(1, Math.round(rect.height))
     };
   };
-  var installWebviewPolyfill = (bridgeRequest) => {
+  var installWebviewPolyfill = (bridgeRequest, subscribe) => {
     const style = document.createElement("style");
     style.textContent = "webview{display:block;object-fit:contain}";
     document.documentElement.appendChild(style);
@@ -531,6 +532,7 @@
       if (tabId === null)
         return;
       trackedElements.add(el);
+      elementsByTabId.set(tabId, el);
       const url = el.getAttribute("src");
       try {
         const result = await bridgeRequest("previewAttach", {
@@ -553,6 +555,7 @@
       let lastRect = rectFor(el);
       const push = () => {
         if (!el.isConnected) {
+          elementsByTabId.delete(tabId);
           bridgeRequest("previewDetach", { tabId });
           observer.disconnect();
           return;
@@ -576,6 +579,16 @@
         push();
       }, 500);
     };
+    subscribe("preview-guest-pointer-down", (payload) => {
+      if (typeof payload?.tabId !== "string")
+        return;
+      const el = elementsByTabId.get(payload.tabId);
+      if (el === undefined)
+        return;
+      const event = new Event("ipc-message");
+      Object.defineProperty(event, "channel", { value: "preview:pointer-down" });
+      el.dispatchEvent(event);
+    });
     const scan = () => {
       for (const el of document.querySelectorAll("webview")) {
         attach(el);
@@ -911,5 +924,5 @@
     })
   };
   window.desktopBridge = bridge;
-  installWebviewPolyfill(bridgeRequest);
+  installWebviewPolyfill(bridgeRequest, subscribe);
 })();

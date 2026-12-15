@@ -166,6 +166,21 @@ const applyVisibility = (tab: PreviewTab) => {
   ffi.request.webviewSetHidden({ id: tab.view.id, hidden: !tab.shown });
 };
 
+// Sandboxed guests cannot use electrobun RPC, but their event-only bridge still
+// reaches the shell. This preload reports trusted input the native overlay
+// otherwise hides from the host page; it deliberately exposes no privileged API.
+const previewGuestPreload = `
+window.addEventListener("pointerdown", function(event) {
+  if (!event.isTrusted) return;
+  window.__electrobunSendToHost?.({
+    type: "t3-preview-pointer-down",
+    x: event.clientX,
+    y: event.clientY,
+    button: event.button,
+  });
+}, true);
+`;
+
 const createView = (tabId: string, rect: PreviewTab["rect"], url: string | null, partition: string | null): PreviewTab => {
   if (hostWindowId === null) throw new Error("preview host window not registered");
   const view = new BrowserView({
@@ -176,6 +191,7 @@ const createView = (tabId: string, rect: PreviewTab["rect"], url: string | null,
     autoResize: false,
     sandbox: true,
     partition,
+    preload: previewGuestPreload,
   } as ConstructorParameters<typeof BrowserView>[0]);
   const tab: PreviewTab = {
     view,
@@ -528,5 +544,30 @@ const wireTabEvents = (tabId: string, tab: PreviewTab) => {
     }
     tab.loading = true;
     publishState(tabId, tab);
+  });
+  electrobunEventEmitter.on(`new-window-open-${id}`, (event: { data?: { detail?: unknown } }) => {
+    const detail = event.data?.detail;
+    const link = typeof detail === "object" && detail !== null
+      ? detail as { url?: unknown; isCmdClick?: unknown }
+      : null;
+    if (typeof link?.url !== "string" || link.url.length === 0) return;
+    emitBridgeEvent("preview-open-link", {
+      tabId,
+      url: link.url,
+      background: link.isCmdClick === true,
+    });
+  });
+  electrobunEventEmitter.on(`host-message-${id}`, (event: { data?: { detail?: unknown } }) => {
+    const detail = event.data?.detail;
+    const message = typeof detail === "object" && detail !== null
+      ? detail as { type?: unknown; x?: unknown; y?: unknown; button?: unknown }
+      : null;
+    if (message?.type !== "t3-preview-pointer-down") return;
+    emitBridgeEvent("preview-guest-pointer-down", {
+      tabId,
+      x: typeof message.x === "number" ? message.x : 0,
+      y: typeof message.y === "number" ? message.y : 0,
+      button: typeof message.button === "number" ? message.button : 0,
+    });
   });
 };
