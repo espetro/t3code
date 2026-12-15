@@ -13,20 +13,25 @@ const workers = Number(args.get("--workers") ?? "8");
 const durationMs = Number(args.get("--duration-ms") ?? "6000");
 const scenarios = (args.get("--scenario") ?? "probe").split(",").map((part) => part.trim()).filter(Boolean);
 
-if (!pairingToken) throw new Error("--pairing-token required");
+if (!pairingToken && !args.get("--access-token")) throw new Error("--pairing-token or --access-token required");
 
-const tokenResponse = await fetch(`${origin}/oauth/token`, {
-  method: "POST",
-  headers: { "content-type": "application/x-www-form-urlencoded" },
-  body: new URLSearchParams({
-    grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
-    subject_token: pairingToken,
-    subject_token_type: "urn:t3:params:oauth:token-type:environment-bootstrap",
-    requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
-  }),
-});
-if (!tokenResponse.ok) throw new Error(`token exchange failed ${tokenResponse.status}: ${await tokenResponse.text()}`);
-const { access_token: accessToken } = (await tokenResponse.json()) as { access_token: string };
+let accessToken = args.get("--access-token") ?? "";
+if (!accessToken) {
+  const tokenResponse = await fetch(`${origin}/oauth/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+      subject_token: pairingToken,
+      subject_token_type: "urn:t3:params:oauth:token-type:environment-bootstrap",
+      requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
+    }),
+  });
+  if (!tokenResponse.ok) throw new Error(`token exchange failed ${tokenResponse.status}: ${await tokenResponse.text()}`);
+  accessToken = ((await tokenResponse.json()) as { access_token: string }).access_token;
+}
+const tokenOut = args.get("--token-out");
+if (tokenOut) await import("node:fs/promises").then(({ writeFile }) => writeFile(tokenOut, accessToken));
 
 const ticketResponse = await fetch(`${origin}/api/auth/websocket-ticket`, {
   method: "POST",
