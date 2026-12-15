@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-global-process-runtime -- packaging script: the host platform is the input, not injected runtime */
 // Build the full server as a scriptc binary running in an embedded Node island.
 // The vp-pack bundle is shaped as an npm package and imported dynamically; literal
 // requires embed its native externals. The bundle's import.meta.main gate is stripped
@@ -105,7 +106,7 @@ const EMBED_PACKAGES = [
   "@ff-labs/fff-node",
   "ffi-rs",
   "koffi",
-  "@koromix/koffi-linux-x64",
+  `@koromix/koffi-${process.platform}-${process.arch}`,
   "node-pty",
 ];
 const RUNTIME_PACKAGES = [
@@ -237,7 +238,7 @@ for (const name of embedded.ordered) {
 const nodePtyPrebuilds = NodePath.join(stageDir, "node_modules", "node-pty", "prebuilds");
 if (NodeFS.existsSync(nodePtyPrebuilds)) {
   for (const entry of NodeFS.readdirSync(nodePtyPrebuilds)) {
-    if (entry !== "linux-x64") {
+    if (entry !== `${process.platform}-${process.arch}`) {
       NodeFS.rmSync(NodePath.join(nodePtyPrebuilds, entry), { recursive: true, force: true });
     }
   }
@@ -262,12 +263,12 @@ const onnxPlatforms = NodePath.join(runtimeOutRoot, "onnxruntime-node", "bin", "
 if (NodeFS.existsSync(onnxPlatforms)) {
   for (const platform of NodeFS.readdirSync(onnxPlatforms)) {
     const platformDir = NodePath.join(onnxPlatforms, platform);
-    if (platform !== "linux") {
+    if (platform !== (process.platform === "darwin" ? "darwin" : process.platform)) {
       NodeFS.rmSync(platformDir, { recursive: true, force: true });
       continue;
     }
     for (const arch of NodeFS.readdirSync(platformDir)) {
-      if (arch !== "x64")
+      if (arch !== process.arch)
         NodeFS.rmSync(NodePath.join(platformDir, arch), { recursive: true, force: true });
     }
   }
@@ -314,7 +315,21 @@ for (const entry of NodeFS.readdirSync(runtimeOutRoot, { withFileTypes: true }))
 
 // 4. literal requires record lazy edges for the native external closure; explicit
 // compiler marks place the full closure in the island without executing it here.
-const requires = embedded.ordered.map((name) => `require(${JSON.stringify(name)});`).join("\n");
+// Binary-only packages (main IS the .node/.dylib) refuse as bare requires;
+// requiring their package.json forces whole-package embedding instead.
+const binaryOnlyPackage = (name) => {
+  try {
+    const manifest = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(stageDir, "node_modules", name, "package.json"), "utf8"),
+    );
+    return /\.(node|dylib|so|dll)$/.test(manifest.main ?? "index.js");
+  } catch {
+    return false;
+  }
+};
+const requires = embedded.ordered
+  .map((name) => `require(${JSON.stringify(binaryOnlyPackage(name) ? `${name}/package.json` : name)});`)
+  .join("\n");
 NodeFS.writeFileSync(
   NodePath.join(stageDir, "entry.cjs"),
   `require("t3-server/seed-compile-cache.cjs");
@@ -398,7 +413,21 @@ run(
     `--optimization=${process.env.SCRIPTC_OPTIMIZATION ?? "dev"}`,
     // The entry's package references are deliberately lazy so they do not
     // evaluate at startup; explicit marks still place their closure in the island.
-    ...embedded.ordered.map((name) => `--node-island=${name}`),
+    // Binary-only packages (main IS the .node/.dylib) have no JS for the island
+    // compiler to classify and refuse as bare marks; they still ship in the
+    // embedded tree for the parent package's runtime loader.
+    ...embedded.ordered
+      .filter((name) => {
+        try {
+          const manifest = JSON.parse(
+            NodeFS.readFileSync(NodePath.join(stageDir, "node_modules", name, "package.json"), "utf8"),
+          );
+          return !/\.(node|dylib|so|dll)$/.test(manifest.main ?? "index.js");
+        } catch {
+          return true;
+        }
+      })
+      .map((name) => `--node-island=${name}`),
     // Embedded modules extract once per content hash instead of hashing on
     // every start; the beside layout remains available for packaging probes.
     `--libnode=${

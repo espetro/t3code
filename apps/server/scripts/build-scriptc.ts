@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /** Build the lean scriptc entry and the compatibility-server bundle beside it. */
-// @effect-diagnostics nodeBuiltinImport:off -- Host-side scriptc driver.
+// oxlint-disable effecttsgo/node-builtin-import -- Host-side scriptc driver.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -49,7 +49,8 @@ run(
     "--npm-static",
     "@cutils/sqlite",
     "--ffi",
-    NodePath.join(serverDir, "node_modules", "@cutils", "sqlite", "ffi.json"),
+    process.env.SCRIPTC_FFI_JSON ??
+      NodePath.join(serverDir, "node_modules", "@cutils", "sqlite", "ffi.json"),
     ...(process.env.SCRIPTC_LIBNODE_BESIDE === "1" ? ["--libnode=beside"] : []),
     "-o",
     out,
