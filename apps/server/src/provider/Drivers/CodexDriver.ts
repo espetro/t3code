@@ -20,15 +20,13 @@ import { ChildProcessSpawner } from "effect/process";
 
 import type * as CodexUsageHistory from "../../usage/CodexUsageHistory.ts";
 import { makeCodexTextGeneration } from "../../textGeneration/CodexTextGeneration.ts";
+import { makeLazyProviderAdapterV2 } from "../LazyProviderAdapter.ts";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as ServerConfig from "../../config.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
-import {
-  createCodexAdapterV2,
-  type CodexAdapterV2DriverEnv,
-} from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import type { CodexAdapterV2DriverEnv } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import { ProviderDriverError } from "../Errors.ts";
 import * as ResetCreditCoordinator from "../resetCreditCoordinator.ts";
 import {
@@ -265,33 +263,37 @@ export const CodexDriver: ProviderDriver<
         Effect.map((capabilities) => withCodexNativeLatestVersion(capabilities, httpClient)),
       );
 
-    const orchestrationAdapter = yield* createCodexAdapterV2(
-      {
-        instanceId,
-        displayName,
-        accentColor,
-        environment,
-        enabled,
-        config: homeConfig,
-      },
-      {
-        onUsageLimits: (update) => snapshot.applyUsageLimits(update),
-        models: Effect.suspend(() => snapshot.getSnapshot).pipe(
-          Effect.map((value) => value.models),
-        ),
-        compatibility: installation.compatibility,
-      },
-    ).pipe(
-      Effect.mapError(
-        (cause) =>
-          new ProviderDriverError({
-            driver: DRIVER_KIND,
+    const adapterContext = yield* Effect.context<CodexDriverEnv | Scope.Scope>();
+    const loadOrchestrationAdapter = yield* Effect.cached(
+      Effect.gen(function* () {
+        const adapterModule = yield* Effect.promise(
+          () => import("../../orchestration-v2/Adapters/CodexAdapterV2.ts"),
+        );
+        return yield* adapterModule.createCodexAdapterV2(
+          {
             instanceId,
-            detail: "Failed to build Codex orchestration adapter.",
-            cause,
-          }),
-      ),
+            displayName,
+            accentColor,
+            environment,
+            enabled,
+            config: homeConfig,
+          },
+          {
+            onUsageLimits: (update) => snapshot.applyUsageLimits(update),
+            models: Effect.suspend(() => snapshot.getSnapshot).pipe(
+              Effect.map((value) => value.models),
+            ),
+            compatibility: installation.compatibility,
+          },
+        );
+      }).pipe(Effect.provide(adapterContext)),
     );
+    const orchestrationAdapter = makeLazyProviderAdapterV2({
+      instanceId,
+      driver: DRIVER_KIND,
+      ...(installation.compatibility === undefined ? {} : { checksVersionAtHandshake: true }),
+      load: loadOrchestrationAdapter,
+    });
 
     // Kick the TTL-gated manifest refresh in the background and classify with the in-memory
     // manifest, so a slow or hung fetch never delays the provider check.
