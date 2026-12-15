@@ -4,6 +4,7 @@
 // because the island imports it as a library.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as NodeZlib from "node:zlib";
@@ -52,6 +53,37 @@ for (const file of NodeFS.readdirSync(distDir)) {
 NodeFS.writeFileSync(
   NodePath.join(pkgDir, "package.json"),
   JSON.stringify({ name: "t3-server", version: "0.0.0", main: "bin.mjs", type: "module" }),
+);
+
+// Runs inside the island because it is a t3-server submodule; top-level entry
+// code itself is native scriptc and node:module there is the compiled-program
+// surface, not the island's.
+NodeFS.writeFileSync(
+  NodePath.join(pkgDir, "seed-compile-cache.cjs"),
+  `"use strict";
+const { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync } = require("node:fs");
+const { getCompileCacheDir } = require("node:module");
+const { dirname, join } = require("node:path");
+try {
+  const active = getCompileCacheDir();
+  const seed = join(dirname(process.execPath), "island-deps", "compile-cache");
+  // NODE_COMPILE_CACHE is the user's own choice; only the island-managed
+  // .compile-cache directory receives packaged entries.
+  if (active !== undefined && active.includes(".compile-cache") && existsSync(seed)) {
+    mkdirSync(active, { recursive: true });
+    for (const file of readdirSync(seed)) {
+      if (!/^[a-f0-9]{8}$/.test(file)) continue;
+      const target = join(active, file);
+      if (existsSync(target)) continue;
+      try {
+        linkSync(join(seed, file), target);
+      } catch {
+        try { copyFileSync(join(seed, file), target); } catch {}
+      }
+    }
+  }
+} catch {}
+`,
 );
 
 // strip the self-execute gate: the bundle runs the CLI only when it is the
@@ -299,7 +331,8 @@ const requires = embedded.ordered
   .join("\n");
 NodeFS.writeFileSync(
   NodePath.join(stageDir, "entry.cjs"),
-  `${requires}
+  `require("t3-server/seed-compile-cache.cjs");
+${requires}
 import("t3-server").catch((error) => {
   console.error(error);
   process.exitCode = 1;
@@ -397,6 +430,96 @@ if (libnodeRecord.startsWith("$ORIGIN/")) {
   NodeFS.cpSync(libnodeSource, libnodeOut, { recursive: true, verbatimSymlinks: false });
 }
 console.log(`island binary: ${out} (${(NodeFS.statSync(out).size / 1048576).toFixed(1)}MB)`);
+
+const sleepSync = (ms) => {
+  const signal = new Int32Array(new SharedArrayBuffer(4));
+  Atomics.wait(signal, 0, 0, ms);
+};
+
+// Node's portable entries key the sibling island tree independent of the
+// user's home/install prefix (the runtime enables them). Boot once in a
+// private home and ship the entries; entry.cjs links them into each user's
+// island cache before importing the server.
+const generateCompileCacheSeed = () => {
+  if (process.env.T3_SCRIPTC_COMPILE_CACHE_SEED === "0") return;
+  const seedOut = NodePath.join(serverDir, "dist", "island-deps", "compile-cache");
+  NodeFS.rmSync(seedOut, { recursive: true, force: true });
+  NodeFS.mkdirSync(seedOut, { recursive: true });
+  let failure = "";
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-compile-cache-seed-"));
+    const logPath = NodePath.join(home, "server.log");
+    const logFd = NodeFS.openSync(logPath, "w");
+    const port = 24000 + ((process.pid + attempt * 977) % 20000);
+    const env = {
+      ...process.env,
+      HOME: home,
+      T3_PTY_ADAPTER: process.env.T3_PTY_ADAPTER ?? "sidecar",
+      SCRIPTC_LIBNODE:
+        process.env.SCRIPTC_LIBNODE ??
+        `${process.env.HOME}/.nvm/versions/node/v24.22.2/lib/node_modules/@scriptc/libnode-linux-x64-gnu`,
+    };
+    delete env.NODE_COMPILE_CACHE;
+    delete env.NODE_DISABLE_COMPILE_CACHE;
+    const child = NodeChildProcess.spawn(out, ["serve", "--port", String(port)], {
+      cwd: distDir,
+      env,
+      stdio: ["ignore", logFd, logFd],
+    });
+    NodeFS.closeSync(logFd);
+    let ready = false;
+    const deadline = Date.now() + 60000;
+    while (Date.now() < deadline && !ready) {
+      try {
+        ready = NodeFS.readFileSync(logPath, "utf8").includes("T3 Code server is ready.");
+      } catch {}
+      if (!ready) sleepSync(100);
+    }
+    if (ready) sleepSync(1600);
+    try {
+      child.kill("SIGTERM");
+    } catch {}
+    sleepSync(700);
+    try {
+      child.kill("SIGKILL");
+    } catch {}
+    if (!ready) {
+      failure = `server did not become ready on port ${port}; log: ${logPath}`;
+      if (attempt !== 2) NodeFS.rmSync(home, { recursive: true, force: true });
+      continue;
+    }
+    const islands = NodePath.join(home, ".cache", "scriptc", "node-islands");
+    let copied = 0;
+    let bytes = 0;
+    if (NodeFS.existsSync(islands)) {
+      for (const cacheDir of NodeFS.readdirSync(islands, { withFileTypes: true })) {
+        if (!cacheDir.isDirectory() || !cacheDir.name.endsWith(".compile-cache")) continue;
+        const root = NodePath.join(islands, cacheDir.name);
+        for (const runtime of NodeFS.readdirSync(root, { withFileTypes: true })) {
+          if (!runtime.isDirectory()) continue;
+          const runtimeDir = NodePath.join(root, runtime.name);
+          for (const file of NodeFS.readdirSync(runtimeDir)) {
+            if (!/^[a-f0-9]{8}$/.test(file)) continue;
+            const source = NodePath.join(runtimeDir, file);
+            NodeFS.copyFileSync(source, NodePath.join(seedOut, file));
+            copied += 1;
+            bytes += NodeFS.statSync(source).size;
+          }
+        }
+      }
+    }
+    NodeFS.rmSync(home, { recursive: true, force: true });
+    if (copied >= 50) {
+      console.log(`compile cache seed: ${copied} entries (${(bytes / 1048576).toFixed(1)}MB)`);
+      return;
+    }
+    failure = `compile-cache seed produced only ${copied} entries`;
+  }
+  NodeFS.rmSync(seedOut, { recursive: true, force: true });
+  NodeFS.mkdirSync(seedOut, { recursive: true });
+  throw new Error(failure || "compile-cache seed generation failed");
+};
+generateCompileCacheSeed();
 
 // Claude history already has a process boundary and a JSON argv/stdout wire,
 // so it lowers to a sibling native worker without changing the adapter
