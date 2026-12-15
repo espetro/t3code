@@ -175,8 +175,21 @@ registerBridgeMethods({
 const shortHash = (value: string) =>
   NodeCrypto.createHash("sha256").update(value).digest().subarray(0, 12).toString("hex");
 
+const expandHome = (value: string) => {
+  if (value === "~") return NodeOS.homedir();
+  if (value.startsWith("~/")) return NodePath.join(NodeOS.homedir(), value.slice(2));
+  return value;
+};
+
 const controlAddress = () => {
-  const baseDir = process.env.T3CODE_HOME?.trim() || NodePath.join(NodeOS.homedir(), ".t3");
+  const configured = process.env.T3CODE_HOME?.trim();
+  const baseDir = NodePath.resolve(
+    expandHome(
+      configured === undefined || configured.length === 0
+        ? NodePath.join(NodeOS.homedir(), ".t3")
+        : configured,
+    ),
+  );
   const stateDir = NodePath.join(baseDir, "userdata");
   const stateHash = shortHash(stateDir);
   const userId = process.getuid?.() ?? 0;

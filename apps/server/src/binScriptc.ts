@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // Native scriptc entry. Keep this graph small: the compatibility server is lazy.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeNet from "node:net";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { QrCode } from "@t3tools/shared/qrCode";
@@ -173,9 +176,172 @@ const runNativePair = (args: ReadonlyArray<string>): number => {
   return 0;
 };
 
+const CLI_APP_RESPONSE_TIMEOUT_MS = 17_000;
+const MAX_APP_RESPONSE_BYTES = 64 * 1024;
+
+const shortStateHash = (value: string): string =>
+  NodeCrypto.createHash("sha256").update(value).digest().subarray(0, 12).toString("hex");
+
+const defaultT3Home = (): string => NodePath.join(NodeOS.homedir(), ".t3");
+
+const expandHomePath = (value: string): string => {
+  if (value === "~") return NodeOS.homedir();
+  if (value.startsWith("~/")) return NodePath.join(NodeOS.homedir(), value.slice(2));
+  return value;
+};
+
+const appControlAddress = (baseDir: string, stateSubdirectory: "userdata" | "dev") => {
+  const stateDir = NodePath.join(baseDir, stateSubdirectory);
+  const userId = typeof process.getuid === "function" ? process.getuid() : 0;
+  const directory = NodePath.join(NodeOS.tmpdir(), `t3code-${String(userId)}`);
+  return {
+    directory,
+    address: NodePath.join(directory, `${shortStateHash(stateDir)}.sock`),
+  };
+};
+
+const validateAppControlDirectory = (directory: string): void => {
+  const stat = NodeFS.lstatSync(directory);
+  const userId = typeof process.getuid === "function" ? process.getuid() : 0;
+  if (
+    !stat.isDirectory() ||
+    stat.isSymbolicLink() ||
+    stat.uid !== userId ||
+    (stat.mode & 0o077) !== 0
+  ) {
+    throw new Error("The desktop app socket directory is not private or owned by this user.");
+  }
+};
+
+const sendAppActivation = (
+  address: { readonly directory: string; readonly address: string },
+  request: {
+    readonly version: 1;
+    readonly requestId: string;
+    readonly type: "open-workspace";
+    readonly workspaceRoot: string;
+    readonly platform: "linux";
+  },
+): Promise<Record<string, unknown>> =>
+  new Promise((resolve, reject) => {
+    try {
+      validateAppControlDirectory(address.directory);
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    const socket = NodeNet.createConnection(address.address);
+    socket.setEncoding("utf8");
+    let buffer = "";
+    let settled = false;
+    const timeout = setTimeout(() => {
+      finish(new Error("The desktop app did not respond in time."));
+    }, CLI_APP_RESPONSE_TIMEOUT_MS);
+    const finish = (error: Error | null, response?: Record<string, unknown>) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      socket.destroy();
+      if (error !== null) reject(error);
+      else if (response !== undefined) resolve(response);
+    };
+    socket.once("connect", () => {
+      socket.write(`${JSON.stringify(request)}\n`);
+    });
+    socket.on("data", (chunk) => {
+      buffer += chunk;
+      if (Buffer.byteLength(buffer, "utf8") > MAX_APP_RESPONSE_BYTES) {
+        finish(new Error("The desktop app response is too large."));
+        return;
+      }
+      const newline = buffer.indexOf("\n");
+      if (newline === -1) return;
+      try {
+        const parsed: unknown = JSON.parse(buffer.slice(0, newline));
+        if (typeof parsed !== "object" || parsed === null) {
+          finish(new Error("The desktop app response is invalid."));
+          return;
+        }
+        const response = parsed as Record<string, unknown>;
+        if (response.requestId !== request.requestId) {
+          finish(new Error("The desktop app response did not match this request."));
+          return;
+        }
+        finish(null, response);
+      } catch {
+        finish(new Error("The desktop app response is not valid JSON."));
+      }
+    });
+    socket.once("error", (error) => finish(error));
+    socket.once("end", () => finish(new Error("The desktop app closed the connection.")));
+  });
+
+const runNativeApp = async (args: ReadonlyArray<string>): Promise<number> => {
+  if (process.env.SSH_CONNECTION !== undefined || process.env.SSH_TTY !== undefined) {
+    process.stderr.write(
+      "`t3 app` only controls a desktop app on the same machine. It cannot run over SSH.\n",
+    );
+    return 1;
+  }
+  if (NodeOS.platform() !== "linux") {
+    process.stderr.write(`\`t3 app\` is not supported on ${NodeOS.platform()}.\n`);
+    return 1;
+  }
+  const explicitBaseDir = valueAfter(args, "--base-dir");
+  const configuredHome = process.env.T3CODE_HOME;
+  const baseDir = NodePath.resolve(
+    expandHomePath(
+      explicitBaseDir ??
+        (configuredHome === undefined || configuredHome.length === 0
+          ? defaultT3Home()
+          : configuredHome),
+    ),
+  );
+  const positional = positionalArgs(args);
+  const workspaceRoot = NodePath.resolve(expandHomePath(positional[0] ?? process.cwd()));
+  const request = {
+    version: 1 as const,
+    requestId: NodeCrypto.randomUUID(),
+    type: "open-workspace" as const,
+    workspaceRoot,
+    platform: "linux" as const,
+  };
+  const primary = appControlAddress(baseDir, "userdata");
+  const allowDevFallback =
+    explicitBaseDir === undefined && (configuredHome === undefined || configuredHome.length === 0);
+  const fallback = allowDevFallback ? appControlAddress(baseDir, "dev") : null;
+  let response: Record<string, unknown>;
+  try {
+    try {
+      response = await sendAppActivation(primary, request);
+    } catch (error) {
+      if (fallback === null) throw error;
+      response = await sendAppActivation(fallback, request);
+    }
+  } catch {
+    process.stderr.write(
+      "Could not reach the T3 Code desktop app. Start or update the desktop app on this machine, then run `t3 app` again. A running T3 Code server is not enough.\n",
+    );
+    return 1;
+  }
+  if (response.ok !== true) {
+    const code = typeof response.code === "string" ? response.code : "request-failed";
+    process.stderr.write(`T3 Code could not open ${workspaceRoot} (${code}).\n`);
+    return 1;
+  }
+  process.stdout.write(`Opened ${workspaceRoot} in T3 Code.\n`);
+  return 0;
+};
+
 const nativeCliVersion = "0.1.13 (scriptc native)";
 
-const nativeHelpTopics: ReadonlySet<string> = new Set(["serve", "start", "pair", "session-issue"]);
+const nativeHelpTopics: ReadonlySet<string> = new Set([
+  "serve",
+  "start",
+  "pair",
+  "session-issue",
+  "app",
+]);
 
 const nativeHelpText = (topic: string | undefined): string => {
   if (topic === "pair") {
@@ -186,6 +352,14 @@ Usage: t3 pair [--port <port>] [--host <host>] [--base-dir <dir>]
 Prints the pairing URL, token, app link, and a terminal QR code for the
 server in the base directory. Use --tailscale for pairing over Tailscale
 (runs through the compatibility server).
+`;
+  }
+  if (topic === "app") {
+    return `t3 app - Open a project in the running T3 Code desktop app.
+
+Usage: t3 app [path] [--base-dir <dir>]
+
+The path defaults to the current directory.
 `;
   }
   if (topic === "session-issue") {
@@ -201,6 +375,7 @@ Usage: t3 [command] [flags]
 Natively implemented commands:
   serve, start     Run the server in this terminal (default command)
   pair             Pair a browser or device with the running server
+  app              Open a project in the running desktop app
   session-issue    Issue a session token
   version          Print the version
   help             Show this help
@@ -525,6 +700,10 @@ const main = async () => {
         ? {}
         : { desktopTelemetryControlFd: bootstrap.desktopTelemetryControlFd }),
     });
+    return;
+  }
+  if (args[0] === "app") {
+    process.exitCode = await runNativeApp(args.slice(1));
     return;
   }
   if (args[0] === "auth" && args[1] === "session" && args[2] === "issue" && args.length === 3) {

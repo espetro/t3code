@@ -266,10 +266,10 @@ const findAvailablePort = () =>
 const desktopBootstrapToken = NodeCrypto.randomBytes(32).toString("hex");
 
 const waitForHttpServer = async (origin: string) => {
-  for (let attempt = 0; attempt < 200; attempt += 1) {
+  for (let attempt = 0; attempt < 1200; attempt += 1) {
     try {
       const response = await fetch(`${origin}/pair`);
-      if (response.status < 500) return true;
+      if (response.status > 0) return true;
     } catch {
       // The server is still booting.
     }
@@ -332,16 +332,20 @@ const spawnServer = async () => {
       void openDesktopAppWindow(origin);
     }
   }
-  let buffer = "";
-  server.stdout?.on("data", (chunk) => {
-    buffer += String(chunk);
-    const match = buffer.match(/https?:\/\/[^\s'"]*\/pair#[^\s'"]+/);
-    if (!desktopMode && match && pairUrl === null) {
-      pairUrl = match[0];
-      setLocalEnvironmentServer(pairUrl);
-      createWindow(pairUrl);
-    }
-  });
+  if (desktopMode) {
+    server.stdout?.resume();
+  } else {
+    let buffer = "";
+    server.stdout?.on("data", (chunk) => {
+      buffer += String(chunk);
+      const match = buffer.match(/https?:\/\/[^\s'"]*\/pair#[^\s'"]+/);
+      if (match && pairUrl === null) {
+        pairUrl = match[0];
+        setLocalEnvironmentServer(pairUrl);
+        createWindow(pairUrl);
+      }
+    });
+  }
   server.stderr?.on("data", (chunk) => {
     // the server logs on stderr; mirror for shell diagnostics
     process.stderr.write(chunk);
