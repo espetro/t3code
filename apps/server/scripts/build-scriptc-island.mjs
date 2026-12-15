@@ -451,3 +451,29 @@ if (process.env.T3_SCRIPT_PEER_WORKER !== "0") {
     `peer lookup worker: ${peerWorkerOut} (${(NodeFS.statSync(peerWorkerOut).size / 1048576).toFixed(1)}MB)`,
   );
 }
+
+// Worktree deletion is a small node:fs process boundary. Lowering it avoids
+// paying the island server's startup cost before large node_modules removals.
+if (process.env.T3_SCRIPT_WORKTREE_WORKER !== "0") {
+  const worktreeWorkerOut = NodePath.join(distDir, "remove-worktree-contents-worker-native");
+  run(
+    process.execPath,
+    [
+      scriptcCli,
+      "build",
+      NodePath.join(serverDir, "src/vcs/remove-worktree-contents-worker.ts"),
+      `--optimization=${process.env.SCRIPTC_WORKER_OPTIMIZATION ?? "dev"}`,
+      "-o",
+      worktreeWorkerOut,
+    ],
+    {
+      SCRIPTC_LIBNODE:
+        process.env.SCRIPTC_LIBNODE ??
+        `${process.env.HOME}/.nvm/versions/node/v24.22.2/lib/node_modules/@scriptc/libnode-linux-x64-gnu`,
+    },
+  );
+  NodeFS.chmodSync(worktreeWorkerOut, 0o755);
+  console.log(
+    `worktree removal worker: ${worktreeWorkerOut} (${(NodeFS.statSync(worktreeWorkerOut).size / 1048576).toFixed(1)}MB)`,
+  );
+}
