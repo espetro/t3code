@@ -505,6 +505,89 @@
     }
   }
 
+  // src/preload/webviewPolyfill.ts
+  var trackedElements = new WeakSet;
+  var tabIdFor = (el) => {
+    const container = el.closest("[data-preview-viewport]");
+    return container === null ? null : container.getAttribute("data-preview-viewport");
+  };
+  var rectFor = (el) => {
+    const rect = el.getBoundingClientRect();
+    return {
+      x: Math.round(rect.x),
+      y: Math.round(rect.y),
+      width: Math.max(1, Math.round(rect.width)),
+      height: Math.max(1, Math.round(rect.height))
+    };
+  };
+  var installWebviewPolyfill = (bridgeRequest) => {
+    const attach = async (el) => {
+      if (trackedElements.has(el))
+        return;
+      const tabId = tabIdFor(el);
+      if (tabId === null)
+        return;
+      trackedElements.add(el);
+      const url = el.getAttribute("src");
+      try {
+        const result = await bridgeRequest("previewAttach", {
+          tabId,
+          rect: rectFor(el),
+          url
+        });
+        const target = el;
+        target.getWebContentsId = () => result.webContentsId;
+        el.dispatchEvent(new Event("did-attach"));
+        requestAnimationFrame(() => el.dispatchEvent(new Event("dom-ready")));
+        observe(el, tabId);
+      } catch (error) {
+        trackedElements.delete(el);
+        console.error("[t3-bridge] previewAttach failed", error);
+      }
+    };
+    const observe = (el, tabId) => {
+      let lastRect = rectFor(el);
+      const push = () => {
+        if (!el.isConnected) {
+          bridgeRequest("previewDetach", { tabId });
+          observer.disconnect();
+          return;
+        }
+        const rect = rectFor(el);
+        if (rect.x !== lastRect.x || rect.y !== lastRect.y || rect.width !== lastRect.width || rect.height !== lastRect.height) {
+          lastRect = rect;
+          bridgeRequest("previewGeometry", { tabId, rect });
+        }
+      };
+      const observer = new ResizeObserver(push);
+      observer.observe(el);
+      window.addEventListener("scroll", push, true);
+      window.addEventListener("resize", push);
+      el.addEventListener("pointerdown", () => el.dispatchEvent(new Event("focus")));
+      const interval = setInterval(() => {
+        if (!el.isConnected) {
+          clearInterval(interval);
+          return;
+        }
+        push();
+      }, 500);
+    };
+    const scan = () => {
+      for (const el of document.querySelectorAll("webview")) {
+        attach(el);
+      }
+    };
+    const mutationObserver = new MutationObserver(scan);
+    mutationObserver.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["src"]
+    });
+    scan();
+    console.log("[t3-bridge] webview polyfill installed");
+  };
+
   // src/preload/bridge.ts
   var listenersByEvent = new Map;
   var dispatchEvent = (event, payload) => {
@@ -670,9 +753,30 @@
       prepare: (locale) => bridgeRequest("appleSpeech.prepare", locale),
       transcribe: (input) => bridgeRequest("appleSpeech.transcribe", input)
     },
-    preview: new Proxy({}, {
-      get: (_target, method) => (...args) => bridgeRequest(`preview.${String(method)}`, args.length === 1 ? args[0] : args)
+    preview: new Proxy({
+      onStateChange: (listener) => subscribe("preview-state-change", (payload) => listener(payload.tabId, payload.state)),
+      onPointerEvent: (listener) => subscribe("preview-pointer-event", listener),
+      onOpenLink: (listener) => subscribe("preview-open-link", listener),
+      onFindResult: (listener) => subscribe("preview-find-result", listener),
+      onTunnelAccessRequest: (listener) => subscribe("preview-tunnel-access-request", listener),
+      onPortForwards: (listener) => subscribe("preview-port-forwards", listener),
+      pictureInPicture: {
+        close: (tabId) => bridgeRequest("preview.pictureInPicture.close", tabId)
+      },
+      recording: {
+        onInput: (listener) => subscribe("preview-recording-input", listener),
+        startScreencast: (tabId) => bridgeRequest("preview.recording.startScreencast", tabId),
+        stopScreencast: (tabId) => bridgeRequest("preview.recording.stopScreencast", tabId),
+        save: (...args) => bridgeRequest("preview.recording.save", args)
+      },
+      annotationVoice: {
+        onEvent: (listener) => subscribe("preview-annotation-voice", listener),
+        update: (state) => bridgeRequest("preview.annotationVoice.update", state)
+      }
+    }, {
+      get: (target, method) => target[method] ?? ((...args) => bridgeRequest(`preview.${String(method)}`, args.length === 1 ? args[0] : args))
     })
   };
   window.desktopBridge = bridge;
+  installWebviewPolyfill(bridgeRequest);
 })();
