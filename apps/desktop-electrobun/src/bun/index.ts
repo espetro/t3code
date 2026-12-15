@@ -24,6 +24,7 @@ import { setMainWindow } from "./windowServices.ts";
 import { getLocalEnvironmentBootstraps, setLocalEnvironmentServer } from "./localAuthServices.ts";
 import { startAppActivationServer } from "./appActivationServices.ts";
 import { setPreviewHost, previewTabCount } from "./previewService.ts";
+import { setServerExposureRuntimePort } from "./serverExposureServices.ts";
 
 // Electrobun desktop shell for t3code: window + webview + lifecycle over the
 // scriptc island server. The server binary ships beside the shell; the shell
@@ -306,6 +307,7 @@ const spawnServer = async () => {
   });
   if (desktopMode) {
     const port = await findAvailablePort();
+    setServerExposureRuntimePort(port);
     const bootstrap = {
       mode: "desktop",
       noBrowser: true,
