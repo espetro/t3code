@@ -2,9 +2,15 @@
 import { readFileSync } from "node:fs";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 import { Socket } from "effect/socket";
 import { RpcClient, RpcSerialization } from "effect/rpc";
-import { ORCHESTRATION_PROTOCOL_VERSION, WsRpcGroup } from "@t3tools/contracts";
+import {
+  ORCHESTRATION_PROTOCOL_VERSION,
+  SERVER_SETTINGS_DEFAULTS_DIGEST,
+  WsRpcGroup,
+} from "@t3tools/contracts";
+import { KEYBINDINGS_DEFAULTS_DIGEST } from "@t3tools/shared/keybindings";
 
 const args = new Map<string, string>();
 for (let i = 2; i < process.argv.length; i += 2) args.set(process.argv[i], process.argv[i + 1]);
@@ -98,6 +104,24 @@ const program = Effect.gen(function* () {
         }
       } else if (scenario === "config") {
         yield* client["server.getConfig"]({});
+      } else if (scenario === "config-stream") {
+        yield* client["subscribeServerConfig"]({
+          keybindingsOverridesOnly: true,
+          keybindingsDefaultsDigest: KEYBINDINGS_DEFAULTS_DIGEST,
+          sparseSettings: true,
+          settingsDefaultsDigest: SERVER_SETTINGS_DEFAULTS_DIGEST,
+          environmentThemes: true,
+          usageLimitSources: true,
+          hostPressure: true,
+          usageLimitsCommand: true,
+          workspaceSnapshotsOnDemand: true,
+          providerCatalogsOnDemand: true,
+          providerCatalogDigests: true,
+          providerStatusDeltas: true,
+          modelCapabilityProfiles: true,
+          discoveryDeltas: true,
+          checkStampDeltas: true,
+        }).pipe(Stream.runHead);
       } else {
         yield* client["server.probe"]({});
       }
