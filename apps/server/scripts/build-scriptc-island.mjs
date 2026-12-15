@@ -312,27 +312,17 @@ for (const entry of NodeFS.readdirSync(runtimeOutRoot, { withFileTypes: true }))
   NodeFS.rmSync(scopeDir, { recursive: true, force: true });
 }
 
-// 4. literal requires force the native external closure into the island extraction;
-// their execution is irrelevant. Binary-only packages embed through package.json.
-const requireTargetOf = (name) => {
-  const src = embedded.dirs.get(name);
-  if (src === undefined) return name;
-  try {
-    const manifest = JSON.parse(NodeFS.readFileSync(NodePath.join(src, "package.json"), "utf8"));
-    const main = typeof manifest.main === "string" ? manifest.main : "index.js";
-    if (/\.(node|so|dylib|dll)$/.test(main)) return `${name}/package.json`;
-  } catch {
-    // fall through to the bare require
-  }
-  return name;
-};
-const requires = embedded.ordered
-  .map((name) => `require(${JSON.stringify(requireTargetOf(name))});`)
-  .join("\n");
+// 4. literal requires record lazy edges for the native external closure; explicit
+// compiler marks place the full closure in the island without executing it here.
+const requires = embedded.ordered.map((name) => `require(${JSON.stringify(name)});`).join("\n");
 NodeFS.writeFileSync(
   NodePath.join(stageDir, "entry.cjs"),
   `require("t3-server/seed-compile-cache.cjs");
+// The literal requires record lazy package edges behind a never-set switch;
+// explicit compiler marks embed the same closure without evaluating native addons.
+if (process.env.T3_SCRIPT_C_EVALUATE_NATIVE_PACKAGE_MARKS === "1") {
 ${requires}
+}
 import("t3-server").catch((error) => {
   console.error(error);
   process.exitCode = 1;
@@ -406,6 +396,9 @@ run(
     "build",
     NodePath.join(stageDir, "entry.cjs"),
     `--optimization=${process.env.SCRIPTC_OPTIMIZATION ?? "dev"}`,
+    // The entry's package references are deliberately lazy so they do not
+    // evaluate at startup; explicit marks still place their closure in the island.
+    ...embedded.ordered.map((name) => `--node-island=${name}`),
     // Record the pack relative to the executable without selecting the
     // compiler's beside module layout: the modules stay embedded and extract
     // once per content hash instead of hashing on every start.

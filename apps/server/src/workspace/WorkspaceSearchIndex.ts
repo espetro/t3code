@@ -48,8 +48,9 @@ import { PureTsFileFinder } from "./PureTsFileFinder.ts";
 // T3_FILEFINDER=pure-ts swaps in the PureTsFileFinder: same surface, no native addon, which is what
 // ahead-of-time compiled builds require. The native finder stays the default.
 const requireForFff = NodeModule.createRequire(import.meta.url);
-const usePureTsFinder = process.env["T3_FILEFINDER"] === "pure-ts";
-const { FileFinder } = requireForFff("@ff-labs/fff-node") as typeof import("@ff-labs/fff-node");
+const usePureTsFinder = () => process.env["T3_FILEFINDER"] === "pure-ts";
+const loadNativeFileFinder = () =>
+  requireForFff("@ff-labs/fff-node") as typeof import("@ff-labs/fff-node");
 
 // A glob intersects existing extension constraints; fff ORs bare `*.ext` constraints together.
 const IMAGE_SEARCH_CONSTRAINT = `**/*.{${PROJECT_FAVICON_EXTENSIONS.map((extension) =>
@@ -895,7 +896,7 @@ const createFinder = Effect.fn("WorkspaceSearchIndex.createFinder")(function* (
 ) {
   const result = yield* Effect.try({
     try: () =>
-      usePureTsFinder
+      usePureTsFinder()
         ? (PureTsFileFinder.create({
             basePath: cwd,
             disableMmapCache: true,
@@ -903,7 +904,7 @@ const createFinder = Effect.fn("WorkspaceSearchIndex.createFinder")(function* (
             disableContentIndexing: variant !== "content",
             aiMode: false,
           }) as unknown as Result<FileFinderType>)
-        : FileFinder.create({
+        : loadNativeFileFinder().FileFinder.create({
             basePath: cwd,
             disableMmapCache: true,
             // Content indexing costs CPU/memory; path-only consumers use the lightweight index.
