@@ -43,7 +43,11 @@ export const installWebviewPolyfill = (bridgeRequest: BridgeRequest, subscribe: 
   const attach = async (el: Element) => {
     if (trackedElements.has(el)) return;
     const tabId = tabIdFor(el);
-    if (tabId === null) return;
+    const partition = el.getAttribute("partition");
+    // The desktop config resolves asynchronously after the element first
+    // renders. Attaching before its partition arrives would pin the guest to
+    // the default session forever, losing the environment's cookies/proxying.
+    if (tabId === null || partition === null || partition.length === 0) return;
     trackedElements.add(el);
     elementsByTabId.set(tabId, el);
     const url = el.getAttribute("src");
@@ -52,7 +56,7 @@ export const installWebviewPolyfill = (bridgeRequest: BridgeRequest, subscribe: 
         tabId,
         rect: rectFor(el),
         url,
-        partition: el.getAttribute("partition"),
+        partition,
       })) as AttachResult;
       const target = el as unknown as Record<string, unknown>;
       target.getWebContentsId = () => result.webContentsId;

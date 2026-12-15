@@ -529,7 +529,8 @@
       if (trackedElements.has(el))
         return;
       const tabId = tabIdFor(el);
-      if (tabId === null)
+      const partition = el.getAttribute("partition");
+      if (tabId === null || partition === null || partition.length === 0)
         return;
       trackedElements.add(el);
       elementsByTabId.set(tabId, el);
@@ -539,7 +540,7 @@
           tabId,
           rect: rectFor(el),
           url,
-          partition: el.getAttribute("partition")
+          partition
         });
         const target = el;
         target.getWebContentsId = () => result.webContentsId;
