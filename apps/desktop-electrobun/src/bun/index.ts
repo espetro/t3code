@@ -19,6 +19,7 @@ import {
   registerLinuxUrlHandler,
 } from "./deepLinkServices.ts";
 import { setMainWindow } from "./windowServices.ts";
+import { setLocalEnvironmentServer } from "./localAuthServices.ts";
 import { setPreviewHost, previewTabCount } from "./previewService.ts";
 
 // Electrobun desktop shell for t3code: window + webview + lifecycle over the
@@ -58,6 +59,7 @@ const log = (message: string) => console.error(`[shell] ${message}`);
 let server: ChildProcess | null = null;
 let pairUrl: string | null = FALLBACK_URL ?? null;
 let windowCreated = false;
+if (pairUrl !== null) setLocalEnvironmentServer(pairUrl);
 
 const bridgeRpc = BrowserView.defineRPC<BridgeRPC>({
   maxRequestTime: 30000,
@@ -112,7 +114,8 @@ const probeBridge = () => {
       | undefined;
     void request
       ?.evaluateJavascriptWithResponse?.({
-        script: "return typeof window.desktopBridge + ':' + Object.keys(window.desktopBridge ?? {}).length",
+        script:
+          "return typeof window.desktopBridge + ':' + Object.keys(window.desktopBridge ?? {}).length",
       })
       .then((result) => log(`desktopBridge probe: ${String(result)}`))
       .catch((error: unknown) => log(`desktopBridge probe failed: ${String(error)}`));
@@ -158,16 +161,30 @@ const createWindow = (url: string) => {
         .catch((error: unknown) => log(`update check probe failed: ${String(error)}`));
     }, 11000);
   }
+  if (process.env.T3_AUTH_PROBE === "1") {
+    setTimeout(() => {
+      const request = activeWindow?.webview.rpc?.request as
+        | { evaluateJavascriptWithResponse?: (args: { script: string }) => Promise<unknown> }
+        | undefined;
+      void request
+        ?.evaluateJavascriptWithResponse?.({
+          script:
+            "return window.desktopBridge.getLocalEnvironmentBearerToken().then(function(t){return 'token:'+typeof t+':'+t.length}).catch(function(e){return 'token-fail:'+String(e)});",
+        })
+        .then((result) => log(`local auth probe: ${String(result)}`))
+        .catch((error: unknown) => log(`local auth probe failed: ${String(error)}`));
+    }, 10000);
+  }
   if (process.env.T3_MEDIA_PROBE === "1") {
     setTimeout(() => {
       const request = activeWindow?.webview.rpc?.request as
         | { evaluateJavascriptWithResponse?: (args: { script: string }) => Promise<unknown> }
         | undefined;
-      const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+      const png =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
       void request
         ?.evaluateJavascriptWithResponse?.({
-          script:
-            `return window.desktopBridge.writeClipboardPng(new Uint8Array(atob('${png}').split('').map(function(c){return c.charCodeAt(0)}))).then(function(){return 'write-ok'}).catch(function(e){return 'write-fail:'+String(e)});`,
+          script: `return window.desktopBridge.writeClipboardPng(new Uint8Array(atob('${png}').split('').map(function(c){return c.charCodeAt(0)}))).then(function(){return 'write-ok'}).catch(function(e){return 'write-fail:'+String(e)});`,
         })
         .then((result) => log(`clipboard write probe: ${String(result)}`))
         .catch((error: unknown) => log(`clipboard write probe failed: ${String(error)}`));
@@ -247,6 +264,7 @@ const spawnServer = () => {
     const match = buffer.match(/https?:\/\/[^\s'"]*\/pair#[^\s'"]+/);
     if (match && pairUrl === null) {
       pairUrl = match[0];
+      setLocalEnvironmentServer(pairUrl);
       createWindow(pairUrl);
     }
   });
