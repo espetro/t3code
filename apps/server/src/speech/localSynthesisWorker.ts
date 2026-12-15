@@ -16,6 +16,8 @@ import {
   wavAudio,
 } from "./synthesisAudio.ts";
 
+const isExecutableHost = () => NodeSea.isSea() || process.argv[0] === "scriptc";
+
 // Inlined like the dictation worker, so packaged builds need no separate worker artifact.
 const entry = `
   const { createRequire, findPackageJSON } = await import("node:module");
@@ -152,7 +154,7 @@ export async function runLocalSynthesisWorker() {
 }
 
 const workerArgs = () =>
-  NodeSea.isSea()
+  isExecutableHost()
     ? ["__speech-worker", "synthesis"]
     : ["--input-type=module", "-e", `const baseUrl = ${JSON.stringify(import.meta.url)};${entry}`];
 
