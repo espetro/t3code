@@ -36,6 +36,9 @@ interface PreviewTab {
   rect: { x: number; y: number; width: number; height: number };
   audioMuted: boolean;
   partition: string | null;
+  findQuery: string | null;
+  findActive: number;
+  findForward: boolean;
 }
 
 const tabs = new Map<string, PreviewTab>();
@@ -216,6 +219,9 @@ const createView = (tabId: string, rect: PreviewTab["rect"], url: string | null,
     rect: { ...rect },
     audioMuted: false,
     partition,
+    findQuery: null,
+    findActive: 0,
+    findForward: true,
   };
   if (partition !== null && partition.startsWith("persist:t3code-preview-") || partition !== null && partition.startsWith("t3code-preview-ephemeral-")) {
     knownPreviewPartitions.add(partition);
@@ -344,13 +350,48 @@ registerBridgeMethods({
     return null;
   },
   "preview.findInPage": (params) => {
-    const [tabId, text, options] = params as [string, string, { forward?: boolean } | undefined];
+    const [tabId, text, options] = params as [
+      string,
+      string,
+      { forward?: boolean; newSession?: boolean } | undefined,
+    ];
     const tab = requireTab(tabId);
-    tab.view.findInPage(text, { forward: options?.forward ?? true });
+    const forward = options?.forward ?? true;
+    if (options?.newSession === true || tab.findQuery !== text) tab.findActive = 0;
+    tab.findQuery = text;
+    tab.findForward = forward;
+    tab.view.findInPage(text, { forward });
+    if (text.length > 0) {
+      // WebKitGTK performs the native search but electrobun does not surface
+      // its match-count signal. Count visible text-node occurrences in the
+      // guest and keep ordinal state shell-side; this is an approximation,
+      // but it preserves the find bar's count and step semantics.
+      const query = JSON.stringify(text);
+      tab.view.executeJavascript(`(() => {
+        const query = ${query}.toLowerCase();
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        let matches = 0;
+        let node = walker.nextNode();
+        while (node !== null) {
+          const text = String(node.nodeValue || "").toLowerCase();
+          let index = 0;
+          while (query.length > 0) {
+            const found = text.indexOf(query, index);
+            if (found === -1) break;
+            matches += 1;
+            index = found + query.length;
+          }
+          node = walker.nextNode();
+        }
+        window.__electrobunSendToHost?.({ type: "t3-preview-find-count", query: ${query}, matches });
+      })()`);
+    }
     return null;
   },
   "preview.stopFindInPage": (params) => {
     const tab = requireTab(params);
+    tab.findQuery = null;
+    tab.findActive = 0;
     tab.view.stopFindInPage();
     return null;
   },
@@ -592,7 +633,15 @@ const wireTabEvents = (tabId: string, tab: PreviewTab) => {
   electrobunEventEmitter.on(`host-message-${id}`, (event: { data?: { detail?: unknown } }) => {
     const detail = event.data?.detail;
     const message = typeof detail === "object" && detail !== null
-      ? detail as { type?: unknown; title?: unknown; x?: unknown; y?: unknown; button?: unknown }
+      ? detail as {
+          type?: unknown;
+          title?: unknown;
+          query?: unknown;
+          matches?: unknown;
+          x?: unknown;
+          y?: unknown;
+          button?: unknown;
+        }
       : null;
     if (message?.type === "t3-preview-title") {
       const title = typeof message.title === "string" ? message.title : "";
@@ -600,6 +649,27 @@ const wireTabEvents = (tabId: string, tab: PreviewTab) => {
         tab.title = title;
         publishState(tabId, tab);
       }
+      return;
+    }
+    if (message?.type === "t3-preview-find-count") {
+      if (message.query !== tab.findQuery) return;
+      const matches = typeof message.matches === "number" && Number.isFinite(message.matches)
+        ? Math.max(0, Math.floor(message.matches))
+        : 0;
+      if (matches === 0) {
+        tab.findActive = 0;
+      } else if (tab.findActive === 0) {
+        tab.findActive = 1;
+      } else if (tab.findForward) {
+        tab.findActive = (tab.findActive % matches) + 1;
+      } else {
+        tab.findActive = ((tab.findActive - 2 + matches) % matches) + 1;
+      }
+      emitBridgeEvent("preview-find-result", {
+        tabId,
+        activeMatchOrdinal: tab.findActive,
+        matches,
+      });
       return;
     }
     if (message?.type !== "t3-preview-pointer-down") return;

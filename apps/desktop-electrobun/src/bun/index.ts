@@ -218,7 +218,7 @@ const createWindow = (url: string) => {
           script:
             "var c=document.createElement('div');c.setAttribute('data-preview-viewport','selftest-tab');" +
             "c.style.cssText='position:fixed;left:40px;top:40px;width:400px;height:300px';" +
-            "var w=document.createElement('webview');w.setAttribute('src','about:blank');w.setAttribute('partition','persist:t3code-preview-selftest');" +
+            "var w=document.createElement('webview');w.setAttribute('src',location.origin+'/pair');w.setAttribute('partition','persist:t3code-preview-selftest');" +
             "w.style.cssText='width:100%;height:100%';c.appendChild(w);document.body.appendChild(c);" +
             "return 'injected'",
         })
@@ -250,6 +250,18 @@ const createWindow = (url: string) => {
         .then((result) => log(`preview capture probe: ${String(result)}`))
         .catch((error: unknown) => log(`preview capture probe failed: ${String(error)}`));
     }, 17000);
+    setTimeout(() => {
+      const request = activeWindow?.webview.rpc?.request as
+        | { evaluateJavascriptWithResponse?: (args: { script: string }) => Promise<unknown> }
+        | undefined;
+      void request
+        ?.evaluateJavascriptWithResponse?.({
+          script:
+            "return new Promise(function(resolve){var seen=null;window.desktopBridge.preview.onFindResult(function(e){if(e.tabId==='selftest-tab')seen=e.matches+':'+e.activeMatchOrdinal});window.desktopBridge.preview.findInPage('selftest-tab','pair',{forward:true,newSession:true}).then(function(){setTimeout(function(){resolve('find:'+String(seen))},1200)}).catch(function(e){resolve('find-fail:'+String(e))})})",
+        })
+        .then((result) => log(`preview find probe: ${String(result)}`))
+        .catch((error: unknown) => log(`preview find probe failed: ${String(error)}`));
+    }, 18500);
   }
 };
 
