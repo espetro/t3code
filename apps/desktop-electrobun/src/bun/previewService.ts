@@ -14,9 +14,10 @@ import { BrowserView } from "electrobun/main";
 // navigation history, visibility) comes in through a relative deep import.
 // It only needs to resolve at bundle time — the packaged runtime is one
 // inlined file — and .hutch/devkit is always present when building.
-import { ffi, Screen } from "../../.hutch/devkit/api/sdks/main/proc/native.ts";
+import { ffi, Screen, Session } from "../../.hutch/devkit/api/sdks/main/proc/native.ts";
 import { Utils } from "electrobun/main";
 import { deflateSync } from "node:zlib";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -33,9 +34,11 @@ interface PreviewTab {
   shown: boolean;
   rect: { x: number; y: number; width: number; height: number };
   audioMuted: boolean;
+  partition: string | null;
 }
 
 const tabs = new Map<string, PreviewTab>();
+const knownPreviewPartitions = new Set<string>();
 let nextWebContentsId = 1000;
 let hostWindowId: number | null = null;
 let hostWebviewId: number | null = null;
@@ -121,6 +124,28 @@ const artifactPathForId = (artifactId: string) => {
   return null;
 };
 
+
+const encodeScopeForDigest = (scope: string) =>
+  scope
+    .replace(/\\/g, "\\\\")
+    .replace(
+      /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g,
+      (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`,
+    );
+
+const previewPartition = (environmentId: unknown, profileId: unknown) => {
+  if (typeof environmentId !== "string") throw new Error("preview environment id must be a string");
+  const profile = typeof profileId === "string" && profileId.length > 0 ? profileId : undefined;
+  const defaultProfile = profile === undefined || profile === "default";
+  const scope = defaultProfile ? environmentId : JSON.stringify([environmentId, profile]);
+  const persistent = defaultProfile || profile !== "incognito";
+  const digest = createHash("sha256").update(encodeScopeForDigest(scope), "utf8").digest("hex").slice(0, 20);
+  return `${persistent ? "persist:t3code-preview-" : "t3code-preview-ephemeral-"}${defaultProfile ? "" : "profile-"}${digest}`;
+};
+
+const previewCallArgs = (params: unknown): unknown[] => Array.isArray(params) ? params : [params];
+const optionalProfile = (value: unknown) => typeof value === "string" && value.length > 0 ? value : undefined;
+
 const requireTab = (tabId: unknown): PreviewTab => {
   const tab = tabs.get(typeof tabId === "string" ? tabId : "");
   if (tab === undefined) throw new Error(`preview tab not found: ${String(tabId)}`);
@@ -141,7 +166,7 @@ const applyVisibility = (tab: PreviewTab) => {
   ffi.request.webviewSetHidden({ id: tab.view.id, hidden: !tab.shown });
 };
 
-const createView = (tabId: string, rect: PreviewTab["rect"], url: string | null): PreviewTab => {
+const createView = (tabId: string, rect: PreviewTab["rect"], url: string | null, partition: string | null): PreviewTab => {
   if (hostWindowId === null) throw new Error("preview host window not registered");
   const view = new BrowserView({
     url: url ?? "about:blank",
@@ -149,7 +174,8 @@ const createView = (tabId: string, rect: PreviewTab["rect"], url: string | null)
     windowId: hostWindowId,
     hostWebviewId,
     autoResize: false,
-    sandbox: false,
+    sandbox: true,
+    partition,
   } as ConstructorParameters<typeof BrowserView>[0]);
   const tab: PreviewTab = {
     view,
@@ -161,7 +187,11 @@ const createView = (tabId: string, rect: PreviewTab["rect"], url: string | null)
     shown: true,
     rect: { ...rect },
     audioMuted: false,
+    partition,
   };
+  if (partition !== null && partition.startsWith("persist:t3code-preview-") || partition !== null && partition.startsWith("t3code-preview-ephemeral-")) {
+    knownPreviewPartitions.add(partition);
+  }
   tabs.set(tabId, tab);
   wireTabEvents(tabId, tab);
   return tab;
@@ -171,19 +201,24 @@ const createView = (tabId: string, rect: PreviewTab["rect"], url: string | null)
 // behind the same dispatcher but are not part of the upstream parity surface.
 registerBridgeMethods({
   previewAttach: (params) => {
-    const { tabId, rect, url } = params as {
+    const { tabId, rect, url, partition } = params as {
       tabId: string;
       rect: PreviewTab["rect"];
       url: string | null;
+      partition?: string | null;
     };
     const existing = tabs.get(tabId);
-    if (existing !== undefined) {
+    if (existing !== undefined && existing.partition === (partition ?? null)) {
       existing.rect = { ...rect };
       applyRect(existing);
       return { webContentsId: existing.webContentsId };
     }
+    if (existing !== undefined) {
+      existing.view.remove();
+      tabs.delete(tabId);
+    }
     console.error(`[shell] previewAttach ${tabId}`);
-    const tab = createView(tabId, rect, url);
+    const tab = createView(tabId, rect, url, partition ?? null);
     applyRect(tab);
     return { webContentsId: tab.webContentsId };
   },
@@ -315,6 +350,44 @@ registerBridgeMethods({
   "preview.setColorScheme": () => null,
   "preview.setAnnotationTheme": () => null,
   "preview.setAnnotationSendEnabled": () => null,
+  "preview.getPreviewConfig": (params) => {
+    const args = previewCallArgs(params);
+    const partition = previewPartition(args[0], optionalProfile(args[1]));
+    knownPreviewPartitions.add(partition);
+    Session.fromPartition(partition);
+    return {
+      partition,
+      webPreferences: "contextIsolation=true,sandbox=true,nodeIntegration=false",
+      preloadUrl: null,
+    };
+  },
+  "preview.clearCookies": (params) => {
+    const args = previewCallArgs(params);
+    const partitions = args.length < 2 || args[1] === undefined || args[1] === null
+      ? [...knownPreviewPartitions]
+      : [previewPartition(args[0], optionalProfile(args[1]))];
+    for (const partition of partitions) {
+      Session.fromPartition(partition).clearStorageData([
+        "cookies",
+        "localStorage",
+        "sessionStorage",
+        "indexedDB",
+        "webSQL",
+        "cache",
+      ]);
+    }
+    return null;
+  },
+  "preview.clearCache": (params) => {
+    const args = previewCallArgs(params);
+    const partitions = args.length < 2 || args[1] === undefined || args[1] === null
+      ? [...knownPreviewPartitions]
+      : [previewPartition(args[0], optionalProfile(args[1]))];
+    for (const partition of partitions) {
+      Session.fromPartition(partition).clearStorageData(["cache"]);
+    }
+    return null;
+  },
   "preview.captureScreenshot": (params) => {
     const tab = requireTab(params);
     if (!tab.shown) {

@@ -201,6 +201,18 @@ const createWindow = (url: string) => {
         .catch((error: unknown) => log(`preview selftest inject failed: ${String(error)}`));
     }, 12000);
     setTimeout(() => {
+      const request = activeWindow?.webview.rpc?.request as
+        | { evaluateJavascriptWithResponse?: (args: { script: string }) => Promise<unknown> }
+        | undefined;
+      void request
+        ?.evaluateJavascriptWithResponse?.({
+          script:
+            "return Promise.all([window.desktopBridge.preview.getPreviewConfig('scope-a'),window.desktopBridge.preview.getPreviewConfig('a::b',undefined,false)]).then(function(cs){return cs.map(function(c){return c.partition+':'+c.preloadUrl}).join(',')}).catch(function(e){return 'config-fail:'+String(e)});",
+        })
+        .then((result) => log(`preview config probe: ${String(result)}`))
+        .catch((error: unknown) => log(`preview config probe failed: ${String(error)}`));
+    }, 16500);
+    setTimeout(() => {
       log(`preview selftest tab count: ${previewTabCount()}`);
       const request = activeWindow?.webview.rpc?.request as
         | { evaluateJavascriptWithResponse?: (args: { script: string }) => Promise<unknown> }

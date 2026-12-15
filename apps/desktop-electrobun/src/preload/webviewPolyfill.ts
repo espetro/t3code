@@ -49,6 +49,7 @@ export const installWebviewPolyfill = (bridgeRequest: BridgeRequest) => {
         tabId,
         rect: rectFor(el),
         url,
+        partition: el.getAttribute("partition"),
       })) as AttachResult;
       const target = el as unknown as Record<string, unknown>;
       target.getWebContentsId = () => result.webContentsId;

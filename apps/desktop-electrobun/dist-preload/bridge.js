@@ -536,7 +536,8 @@
         const result = await bridgeRequest("previewAttach", {
           tabId,
           rect: rectFor(el),
-          url
+          url,
+          partition: el.getAttribute("partition")
         });
         const target = el;
         target.getWebContentsId = () => result.webContentsId;
