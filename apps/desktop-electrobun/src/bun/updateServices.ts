@@ -36,7 +36,7 @@ const updateState = async () => {
   const error = info.error || lastError;
   let status = "idle";
   if (error) status = "error";
-  else if (active === "checking" || active === "check-complete") status = "checking";
+  else if (active === "checking") status = "checking";
   else if (
     active === "downloading" ||
     active === "download-starting" ||
@@ -47,7 +47,7 @@ const updateState = async () => {
   ) status = "downloading";
   else if (info.updateReady) status = "downloaded";
   else if (info.updateAvailable) status = "available";
-  else if (active === "no-update") status = "up-to-date";
+  else if (active === "no-update" || active === "check-complete") status = "up-to-date";
 
   const lastProgress = [...lastEntries].reverse().find((entry) => entry.details?.progress !== undefined || entry.details?.totalBytes !== undefined)?.details;
   const downloadPercent = status === "downloading"
@@ -107,7 +107,7 @@ registerBridgeMethods({
   },
   setUpdateChannel: async (params) => {
     ensureUpdater();
-    const channel = (params as { channel?: unknown } | undefined)?.channel;
+    const channel = Array.isArray(params) ? params[0] : params;
     if (channel === "nightly") {
       throw new Error("The electrobun scriptc distribution currently publishes only the latest/stable update channel");
     }

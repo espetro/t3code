@@ -125,6 +125,27 @@ const createWindow = (url: string) => {
   });
   setPreviewHost(activeWindow.id, activeWindow.webview.id);
   probeBridge();
+  if (process.env.T3_UPDATE_PROBE === "1") {
+    setTimeout(() => {
+      const request = activeWindow?.webview.rpc?.request as
+        | { evaluateJavascriptWithResponse?: (args: { script: string }) => Promise<unknown> }
+        | undefined;
+      void request
+        ?.evaluateJavascriptWithResponse?.({
+          script:
+            "return window.desktopBridge.getUpdateState().then(function(s){return 'state:'+s.enabled+':'+s.status+':'+s.currentVersion}).catch(function(e){return 'state-fail:'+String(e)});",
+        })
+        .then((result) => log(`update state probe: ${String(result)}`))
+        .catch((error: unknown) => log(`update state probe failed: ${String(error)}`));
+      void request
+        ?.evaluateJavascriptWithResponse?.({
+          script:
+            "return window.desktopBridge.checkForUpdate().then(function(r){return 'check:'+r.checked+':'+r.state.status+':'+String(r.state.availableVersion)+':'+String(r.state.message)}).catch(function(e){return 'check-fail:'+String(e)});",
+        })
+        .then((result) => log(`update check probe: ${String(result)}`))
+        .catch((error: unknown) => log(`update check probe failed: ${String(error)}`));
+    }, 11000);
+  }
   if (process.env.T3_MEDIA_PROBE === "1") {
     setTimeout(() => {
       const request = activeWindow?.webview.rpc?.request as
