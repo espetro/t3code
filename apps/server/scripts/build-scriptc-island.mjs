@@ -478,6 +478,33 @@ if (process.env.T3_SCRIPT_WORKTREE_WORKER !== "0") {
   );
 }
 
+// Managed Codex invokes its token helper on a refresh cadence. The helper is
+// only a Unix-socket JSON exchange, so compiling it directly keeps that auth
+// path out of the island server bootstrap entirely.
+if (process.env.T3_SCRIPT_CHATGPT_TOKEN_WORKER !== "0") {
+  const tokenWorkerOut = NodePath.join(distDir, "managed-chatgpt-token-worker-native");
+  run(
+    process.execPath,
+    [
+      scriptcCli,
+      "build",
+      NodePath.join(serverDir, "src/provider/managed-chatgpt-token-worker.ts"),
+      `--optimization=${process.env.SCRIPTC_WORKER_OPTIMIZATION ?? "dev"}`,
+      "-o",
+      tokenWorkerOut,
+    ],
+    {
+      SCRIPTC_LIBNODE:
+        process.env.SCRIPTC_LIBNODE ??
+        `${process.env.HOME}/.nvm/versions/node/v24.22.2/lib/node_modules/@scriptc/libnode-linux-x64-gnu`,
+    },
+  );
+  NodeFS.chmodSync(tokenWorkerOut, 0o755);
+  console.log(
+    `managed ChatGPT token worker: ${tokenWorkerOut} (${(NodeFS.statSync(tokenWorkerOut).size / 1048576).toFixed(1)}MB)`,
+  );
+}
+
 // Attachment text extraction is a frequent large-document user flow and was
 // previously charged the whole island server's boot cost for every file. Its
 // zip dependency still uses a Node island, but the worker boundary is now a
