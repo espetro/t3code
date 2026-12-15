@@ -30,6 +30,7 @@ interface PreviewTab {
   url: string;
   title: string;
   loading: boolean;
+  loadFailure: { code: number; description: string; url: string } | null;
   zoomFactor: number;
   shown: boolean;
   rect: { x: number; y: number; width: number; height: number };
@@ -209,6 +210,7 @@ const createView = (tabId: string, rect: PreviewTab["rect"], url: string | null,
     url: url ?? "about:blank",
     title: url ?? "",
     loading: url !== null && url !== "about:blank",
+    loadFailure: null,
     zoomFactor: 1,
     shown: true,
     rect: { ...rect },
@@ -284,6 +286,7 @@ registerBridgeMethods({
     tab.url = url;
     tab.title = url;
     tab.loading = true;
+    tab.loadFailure = null;
     tab.view.loadURL(url);
     publishState(String((params as [string, string])[0]), tab);
     return null;
@@ -497,8 +500,8 @@ registerBridgeMethods({
 // emitter keyed by webview id; republished as contract-shaped
 // DesktopPreviewTabState bridge events so the preview chrome (URL bar,
 // loading spinner, back/forward enablement) stays in sync. Title and favicon
-// events don't exist in electrobun's webview event set — the title falls
-// back to the URL, matching what the chrome renders for titleless pages.
+// events don't exist in electrobun's webview event set, so the guest preload
+// polls document.title and reports changes over the event-only host channel.
 import electrobunEventEmitter from "../../.hutch/devkit/api/sdks/main/events/eventEmitter.ts";
 
 const publishState = (tabId: string, tab: PreviewTab) => {
@@ -510,9 +513,17 @@ const publishState = (tabId: string, tab: PreviewTab) => {
   } catch {
     // view already gone — the close path publishes final state separately
   }
-  const navStatus = tab.loading
-    ? { kind: "Loading", url: tab.url, title: tab.title }
-    : { kind: "Success", url: tab.url, title: tab.title };
+  const navStatus = tab.loadFailure !== null
+    ? {
+        kind: "LoadFailed",
+        url: tab.loadFailure.url,
+        title: tab.title,
+        code: tab.loadFailure.code,
+        description: tab.loadFailure.description,
+      }
+    : tab.loading
+      ? { kind: "Loading", url: tab.url, title: tab.title }
+      : { kind: "Success", url: tab.url, title: tab.title };
   emitBridgeEvent("preview-state-change", {
     tabId,
     state: {
@@ -543,6 +554,7 @@ const wireTabEvents = (tabId: string, tab: PreviewTab) => {
       tab.title = detail;
     }
     tab.loading = false;
+    tab.loadFailure = null;
     publishState(tabId, tab);
   };
   electrobunEventEmitter.on(`did-navigate-${id}`, onNavigate);
@@ -553,6 +565,16 @@ const wireTabEvents = (tabId: string, tab: PreviewTab) => {
       tab.url = detail;
     }
     tab.loading = true;
+    tab.loadFailure = null;
+    publishState(tabId, tab);
+  });
+  electrobunEventEmitter.on(`load-failed-${id}`, (event: { data?: { detail?: unknown } }) => {
+    const detail = event.data?.detail;
+    const url = typeof detail === "string" && detail.length > 0 ? detail : tab.url;
+    tab.loading = false;
+    // webkit's native wrapper receives the GError but currently forwards only
+    // the URI; keep the contract shape without inventing a platform code.
+    tab.loadFailure = { code: 0, description: "The page failed to load.", url };
     publishState(tabId, tab);
   });
   electrobunEventEmitter.on(`new-window-open-${id}`, (event: { data?: { detail?: unknown } }) => {
