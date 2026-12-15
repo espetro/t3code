@@ -13,6 +13,13 @@ export const revealMainWindow = () => {
   mainWindow.activate();
 };
 
+
+export const navigateMainWindow = (url: string) => {
+  if (mainWindow === null) return;
+  mainWindow.webview.loadURL(url);
+  revealMainWindow();
+};
+
 export const setMainWindow = (window: BrowserWindow) => {
   mainWindow = window;
   fullscreen = window.isFullScreen();

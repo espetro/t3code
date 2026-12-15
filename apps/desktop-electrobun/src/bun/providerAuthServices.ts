@@ -5,9 +5,24 @@ import {
   cancelCodexAuthCallback,
   receiveCodexAuthCallback,
 } from "@t3tools/shared/codexAuthCallback";
+import {
+  codexAuthDeliveryUrl,
+  readCodexAuthHandoff,
+} from "@t3tools/shared/codexAuthHandoff";
 import { openExternal } from "./shellServices.ts";
 import { revealMainWindow } from "./windowServices.ts";
 import { registerBridgeMethods } from "./rpcDispatcher.ts";
+
+
+export const startProviderAuthHandoff = (value: string | undefined) => {
+  if (value === undefined) return false;
+  const request = readCodexAuthHandoff(value, false);
+  if (!request) return false;
+  void receiveCodexAuthCallback(request.authorizationUrl, openExternal, (callbackUrl) =>
+    codexAuthDeliveryUrl(request, callbackUrl),
+  ).catch(() => undefined);
+  return true;
+};
 
 registerBridgeMethods({
   receiveProviderAuthCallback: async (params) => {

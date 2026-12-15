@@ -12,8 +12,12 @@ import "./updateServices.ts";
 import "./providerAuthServices.ts";
 import "./cliCommandServices.ts";
 import { receiveWebLink } from "./webLinksServices.ts";
-import { promptLinkAppPath } from "@t3tools/shared/promptLinks";
-import { readPairingAppLink } from "@t3tools/shared/remote";
+import {
+  forwardSecondInstanceIfNeeded,
+  handleLaunchArguments,
+  listenForSecondInstances,
+  registerLinuxUrlHandler,
+} from "./deepLinkServices.ts";
 import { setMainWindow } from "./windowServices.ts";
 import { setPreviewHost, previewTabCount } from "./previewService.ts";
 
@@ -234,19 +238,14 @@ const spawnServer = () => {
   });
 };
 
-const isWebPageFile = (value: string) => /\.x?html?$/i.test(value);
-const isWebLink = (value: string) => {
-  try {
-    const protocol = new URL(value).protocol;
-    return protocol === "http:" || protocol === "https:";
-  } catch {
-    return false;
-  }
-};
-for (const argument of process.argv.slice(2)) {
-  if (isWebLink(argument) || promptLinkAppPath(argument) !== null || readPairingAppLink(argument) !== null) receiveWebLink(argument);
-  else if (path.isAbsolute(argument) && isWebPageFile(argument)) receiveWebLink(pathToFileURL(argument).toString());
+const launchArguments = process.argv.slice(2);
+const forwarded = await forwardSecondInstanceIfNeeded(launchArguments);
+if (forwarded) {
+  process.exit(0);
 }
+listenForSecondInstances(() => pairUrl ?? undefined);
+registerLinuxUrlHandler();
+handleLaunchArguments(launchArguments, pairUrl ?? undefined);
 
 if (pairUrl !== null) {
   createWindow(pairUrl);
