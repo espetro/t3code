@@ -29,9 +29,16 @@ const vpBin = NodeFS.existsSync(NodePath.join(repoRoot, "node_modules", ".bin", 
   ? NodePath.join(repoRoot, "node_modules", ".bin", "vp")
   : "vp";
 
-// The lazy compatibility server is the ordinary bundled server. Keeping it beside
-// `dist/t3` makes the POC runnable in this checkout; embedding it is a follow-up.
-run(vpBin, ["pack"]);
+// The lazy compatibility server is the ordinary bundled server. Remove only
+// top-level pack outputs so the island binary, native workers, libnode packs,
+// and lazy dependency payload survive rebuilding this lean entry.
+NodeFS.mkdirSync(distDir, { recursive: true });
+for (const entry of NodeFS.readdirSync(distDir)) {
+  if (entry.endsWith(".mjs") || entry.endsWith(".mjs.map")) {
+    NodeFS.rmSync(NodePath.join(distDir, entry), { force: true });
+  }
+}
+run(vpBin, ["pack"], { T3_PACK_CLEAN: "0" });
 
 run(
   "scriptc",
