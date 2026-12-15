@@ -218,7 +218,7 @@ const createWindow = (url: string) => {
           script:
             "var c=document.createElement('div');c.setAttribute('data-preview-viewport','selftest-tab');" +
             "c.style.cssText='position:fixed;left:40px;top:40px;width:400px;height:300px';" +
-            "var w=document.createElement('webview');w.setAttribute('src','about:blank');" +
+            "var w=document.createElement('webview');w.setAttribute('src','about:blank');w.setAttribute('partition','persist:t3code-preview-selftest');" +
             "w.style.cssText='width:100%;height:100%';c.appendChild(w);document.body.appendChild(c);" +
             "return 'injected'",
         })
