@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Island provisioning copies package files before Effect services load.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -15,7 +16,15 @@ const provisionIslandModuleInner = (name: string, seen: Set<string>): boolean =>
     if (!NodeFS.existsSync(NodePath.join(source, "package.json"))) return false;
     NodeFS.rmSync(target, { recursive: true, force: true });
     NodeFS.mkdirSync(NodePath.dirname(target), { recursive: true });
-    NodeFS.cpSync(source, target, { recursive: true });
+    const temporary = `${target}.provision-${NodeCrypto.randomUUID()}`;
+    NodeFS.rmSync(temporary, { recursive: true, force: true });
+    NodeFS.cpSync(source, temporary, { recursive: true });
+    try {
+      NodeFS.renameSync(temporary, target);
+    } catch (error) {
+      NodeFS.rmSync(temporary, { recursive: true, force: true });
+      if (!NodeFS.existsSync(NodePath.join(target, "package.json"))) throw error;
+    }
   }
   try {
     const manifest = JSON.parse(
