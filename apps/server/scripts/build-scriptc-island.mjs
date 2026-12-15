@@ -65,14 +65,25 @@ if (!bin.includes(gate))
 bin = bin.replace(gate, "true/*island:always-run*/");
 NodeFS.writeFileSync(binPath, bin);
 
-// 3. copy the external packages the bundle loads from disk, resolving them
-// through the server's own node_modules (pnpm symlinks)
+// 3. native externals embed in the island through literal entry requires.
+// Larger runtime feature packages ship beside the binary and are copied into
+// the island extraction lazily by server code; embedding them makes the
+// compiler scan hundreds of megabytes of JavaScript it never lowers.
 const EMBED_PACKAGES = [
   "@ff-labs/fff-node",
   "ffi-rs",
   "koffi",
   "@koromix/koffi-linux-x64",
   "node-pty",
+];
+const RUNTIME_PACKAGES = [
+  "@breezystack/lamejs",
+  "transcribe-cpp",
+  "@cursor/sdk",
+  "zod",
+  "playwright-core",
+  "onnxruntime-node",
+  "speech-rule-engine",
 ];
 const serverNodeModules = NodePath.join(serverDir, "node_modules");
 // Platform packages are transitive (koffi ships them per-platform); resolve
@@ -91,46 +102,65 @@ const resolvePackageDir = (name) => {
   }
   return undefined;
 };
-// The stage and the entry need the full dependency closure of the embedded
-// externals: transitive platform packages (@yuuang/ffi-rs-linux-x64-gnu and
-// friends) are what the runtime require chain actually resolves, and only
-// literal requires in the entry get embedded into the extraction.
-const closureNames = [];
-const walkClosure = (name, seen) => {
-  if (seen.has(name)) return;
-  seen.add(name);
-  const src = resolvePackageDir(name);
-  if (src === undefined) {
-    console.warn(`skip ${name}: not resolvable`);
-    return;
-  }
-  closureNames.push(name);
-  let manifest = {};
-  try {
-    manifest = JSON.parse(NodeFS.readFileSync(NodePath.join(src, "package.json"), "utf8"));
-  } catch {
-    return;
-  }
-  // optionalDependencies count: platform packages are installed for the host
-  // only, so the closure ships exactly the platforms this binary can use.
-  for (const dep of Object.keys({
-    ...manifest.dependencies,
-    ...manifest.optionalDependencies,
-  })) {
-    walkClosure(dep, seen);
-  }
+const packageContainer = (src) => {
+  const real = NodeFS.realpathSync(src);
+  const parent = NodePath.dirname(real);
+  return NodePath.basename(parent).startsWith("@") ? NodePath.dirname(parent) : parent;
 };
-const closureSeen = new Set();
-for (const name of EMBED_PACKAGES) walkClosure(name, closureSeen);
-
-for (const name of closureNames) {
-  const src = resolvePackageDir(name);
-  if (src === undefined) continue;
-  const dest = NodePath.join(stageDir, "node_modules", name);
-  // never copy a symlink verbatim: writes through it land in the pnpm store
+const resolveDependencyDir = (name, parentSrc) => {
+  if (parentSrc !== undefined) {
+    const sibling = NodePath.join(packageContainer(parentSrc), name);
+    if (NodeFS.existsSync(sibling)) return sibling;
+  }
+  return resolvePackageDir(name);
+};
+const collectClosure = (roots) => {
+  const ordered = [];
+  const dirs = new Map();
+  const seen = new Set();
+  const walk = (name, parentSrc) => {
+    if (seen.has(name)) return;
+    seen.add(name);
+    const src = resolveDependencyDir(name, parentSrc);
+    if (src === undefined) {
+      console.warn(`skip ${name}: not resolvable`);
+      return;
+    }
+    ordered.push(name);
+    dirs.set(name, src);
+    let manifest = {};
+    try {
+      manifest = JSON.parse(NodeFS.readFileSync(NodePath.join(src, "package.json"), "utf8"));
+    } catch {
+      return;
+    }
+    for (const dep of Object.keys({
+      ...manifest.dependencies,
+      ...manifest.optionalDependencies,
+    })) {
+      walk(dep, src);
+    }
+  };
+  for (const name of roots) walk(name);
+  return { ordered, dirs, seen };
+};
+const copyPackage = (src, dest) => {
   NodeFS.rmSync(dest, { recursive: true, force: true });
   NodeFS.mkdirSync(NodePath.dirname(dest), { recursive: true });
   NodeFS.cpSync(NodeFS.realpathSync(src), dest, { recursive: true, verbatimSymlinks: false });
+};
+const stripPackageNoise = (dir) => {
+  for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
+    const full = NodePath.join(dir, entry.name);
+    if (entry.isDirectory()) stripPackageNoise(full);
+    else if (entry.name.endsWith(".map") || entry.name.endsWith(".d.ts"))
+      NodeFS.rmSync(full, { force: true });
+  }
+};
+
+const embedded = collectClosure(EMBED_PACKAGES);
+for (const name of embedded.ordered) {
+  copyPackage(embedded.dirs.get(name), NodePath.join(stageDir, "node_modules", name));
 }
 
 // This build targets linux-x64. node-pty ships every prebuild plus ~20MB of
@@ -146,12 +176,53 @@ if (NodeFS.existsSync(nodePtyPrebuilds)) {
   }
 }
 
-// 4. the entry: literal requires force closure packages into the island extraction;
-// their execution is irrelevant, hence the try/catch. undici and the web client ship
-// in island-deps/ beside the binary and are provisioned or served by server code.
-// Binary-only packages embed through their package.json subpath instead.
+// Runtime modules stay outside the embedded module tree. Their dependency
+// closure is copied with package manifests intact so lazy provisioning can
+// resolve the same graph Node would.
+const runtime = collectClosure(RUNTIME_PACKAGES);
+const runtimeOutRoot = NodePath.join(distDir, "island-deps", "modules");
+NodeFS.rmSync(runtimeOutRoot, { recursive: true, force: true });
+for (const name of runtime.ordered) {
+  if (embedded.seen.has(name)) continue;
+  const dest = NodePath.join(runtimeOutRoot, name);
+  copyPackage(runtime.dirs.get(name), dest);
+  stripPackageNoise(dest);
+}
+
+// onnxruntime ships every OS/architecture in one package; this linux-x64
+// binary can only load the linux/x64 binding.
+const onnxPlatforms = NodePath.join(runtimeOutRoot, "onnxruntime-node", "bin", "napi-v6");
+if (NodeFS.existsSync(onnxPlatforms)) {
+  for (const platform of NodeFS.readdirSync(onnxPlatforms)) {
+    const platformDir = NodePath.join(onnxPlatforms, platform);
+    if (platform !== "linux") {
+      NodeFS.rmSync(platformDir, { recursive: true, force: true });
+      continue;
+    }
+    for (const arch of NodeFS.readdirSync(platformDir)) {
+      if (arch !== "x64")
+        NodeFS.rmSync(NodePath.join(platformDir, arch), { recursive: true, force: true });
+    }
+  }
+}
+// Cursor is loaded through createRequire, so only its CommonJS build runs here.
+for (const unused of ["bundled", "esm"]) {
+  NodeFS.rmSync(NodePath.join(runtimeOutRoot, "@cursor/sdk", "dist", unused), {
+    recursive: true,
+    force: true,
+  });
+}
+// Playwright's trace viewer and HTML report assets are not part of browser
+// automation; keeping them doubles the package payload the compiler would scan.
+NodeFS.rmSync(NodePath.join(runtimeOutRoot, "playwright-core", "lib", "vite"), {
+  recursive: true,
+  force: true,
+});
+
+// 4. literal requires force the native external closure into the island extraction;
+// their execution is irrelevant. Binary-only packages embed through package.json.
 const requireTargetOf = (name) => {
-  const src = resolvePackageDir(name);
+  const src = embedded.dirs.get(name);
   if (src === undefined) return name;
   try {
     const manifest = JSON.parse(NodeFS.readFileSync(NodePath.join(src, "package.json"), "utf8"));
@@ -162,7 +233,7 @@ const requireTargetOf = (name) => {
   }
   return name;
 };
-const requires = closureNames
+const requires = embedded.ordered
   .map((name) => `require(${JSON.stringify(requireTargetOf(name))});`)
   .join("\n");
 NodeFS.writeFileSync(

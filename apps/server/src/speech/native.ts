@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
 import * as NodeSea from "node:sea";
 import type { SpeechStreamText } from "@t3tools/contracts";
+import { provisionIslandModule } from "@t3tools/shared/islandDeps";
 import { createSpeechAudio } from "./audio.ts";
 
 const isExecutableHost = () => NodeSea.isSea() || process.argv[0] === "scriptc";
@@ -269,6 +270,7 @@ export async function runNativeSpeechWorker(mode: "discover" | "model", moduleUr
 }
 
 function speechWorkerArgs(mode: "discover" | "model", moduleUrl?: string) {
+  provisionIslandModule("transcribe-cpp");
   if (isExecutableHost()) return ["__speech-worker", mode, ...(moduleUrl ? [moduleUrl] : [])];
   // Normal Node and Electron hosts can evaluate the same entry without a sibling artifact.
   const loader = `const baseUrl = ${JSON.stringify(import.meta.url)};

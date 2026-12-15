@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- native inference and IPC cleanup need killable Promise boundaries outside the Effect runtime.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeSea from "node:sea";
+import { provisionIslandModule } from "@t3tools/shared/islandDeps";
 import {
   bindAudioCpp,
   type AudioCppAlignedWord,
@@ -194,6 +195,7 @@ type WorkerOptions = {
 /** An isolated worker process that answers one request at a time; aborting `signal` kills it. */
 function startWorker(options: WorkerOptions) {
   options.signal.throwIfAborted();
+  provisionIslandModule("@breezystack/lamejs");
   const child = NodeChildProcess.spawn(process.execPath, workerArgs(), {
     stdio: ["ignore", "ignore", "inherit", "ipc"],
     serialization: "advanced",
