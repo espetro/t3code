@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-global-process-runtime -- packaging script: the host platform is the input, not injected runtime */
 // Build the full server as a scriptc binary running in an embedded Node island.
 // The vp-pack bundle is shaped as an npm package and imported dynamically; literal
 // requires embed its native externals. The bundle's import.meta.main gate is stripped
@@ -105,7 +106,7 @@ const EMBED_PACKAGES = [
   "@ff-labs/fff-node",
   "ffi-rs",
   "koffi",
-  "@koromix/koffi-linux-x64",
+  `@koromix/koffi-${process.platform}-${process.arch}`,
   "node-pty",
 ];
 const RUNTIME_PACKAGES = [
@@ -237,7 +238,7 @@ for (const name of embedded.ordered) {
 const nodePtyPrebuilds = NodePath.join(stageDir, "node_modules", "node-pty", "prebuilds");
 if (NodeFS.existsSync(nodePtyPrebuilds)) {
   for (const entry of NodeFS.readdirSync(nodePtyPrebuilds)) {
-    if (entry !== "linux-x64") {
+    if (entry !== `${process.platform}-${process.arch}`) {
       NodeFS.rmSync(NodePath.join(nodePtyPrebuilds, entry), { recursive: true, force: true });
     }
   }
@@ -262,12 +263,12 @@ const onnxPlatforms = NodePath.join(runtimeOutRoot, "onnxruntime-node", "bin", "
 if (NodeFS.existsSync(onnxPlatforms)) {
   for (const platform of NodeFS.readdirSync(onnxPlatforms)) {
     const platformDir = NodePath.join(onnxPlatforms, platform);
-    if (platform !== "linux") {
+    if (platform !== (process.platform === "darwin" ? "darwin" : process.platform)) {
       NodeFS.rmSync(platformDir, { recursive: true, force: true });
       continue;
     }
     for (const arch of NodeFS.readdirSync(platformDir)) {
-      if (arch !== "x64")
+      if (arch !== process.arch)
         NodeFS.rmSync(NodePath.join(platformDir, arch), { recursive: true, force: true });
     }
   }
