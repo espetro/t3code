@@ -399,10 +399,13 @@ run(
     // The entry's package references are deliberately lazy so they do not
     // evaluate at startup; explicit marks still place their closure in the island.
     ...embedded.ordered.map((name) => `--node-island=${name}`),
-    // Record the pack relative to the executable without selecting the
-    // compiler's beside module layout: the modules stay embedded and extract
-    // once per content hash instead of hashing on every start.
-    `--libnode=${process.env.SCRIPTC_LIBNODE_RECORD ?? `$ORIGIN/${NodePath.basename(out)}.libnode`}`,
+    // Embedded modules extract once per content hash instead of hashing on
+    // every start; the beside layout remains available for packaging probes.
+    `--libnode=${
+      process.env.SCRIPTC_LIBNODE_MODE === "beside"
+        ? "beside"
+        : (process.env.SCRIPTC_LIBNODE_RECORD ?? `$ORIGIN/${NodePath.basename(out)}.libnode`)
+    }`,
     "-o",
     out,
   ],
@@ -414,7 +417,7 @@ run(
 );
 const libnodeRecord =
   process.env.SCRIPTC_LIBNODE_RECORD ?? `$ORIGIN/${NodePath.basename(out)}.libnode`;
-if (libnodeRecord.startsWith("$ORIGIN/")) {
+if (process.env.SCRIPTC_LIBNODE_MODE !== "beside" && libnodeRecord.startsWith("$ORIGIN/")) {
   const libnodeSource =
     process.env.SCRIPTC_LIBNODE ??
     `${process.env.HOME}/.nvm/versions/node/v24.22.2/lib/node_modules/@scriptc/libnode-linux-x64-gnu`;
