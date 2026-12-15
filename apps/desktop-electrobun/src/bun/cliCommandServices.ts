@@ -50,6 +50,7 @@ const ensureLauncher = async () => {
     `# ${MARKER}`,
     `export SCRIPTC_LIBNODE=${shellWord(libnode)}`,
     `export T3_PTY_ADAPTER=${shellWord(sidecar)}`,
+    'export SCRIPTC_NODE_MAX_SEMI_SPACE_SIZE="${SCRIPTC_NODE_MAX_SEMI_SPACE_SIZE:-4}"',
     `exec ${shellWord(binary)} "$@"`,
     "",
   ].join("\n");

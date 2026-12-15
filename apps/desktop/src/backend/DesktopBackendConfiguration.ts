@@ -604,6 +604,8 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
         env: {
           ...backendChildEnvPatch(),
           T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING: "1",
+          SCRIPTC_NODE_MAX_SEMI_SPACE_SIZE:
+            trimNonEmpty(env.SCRIPTC_NODE_MAX_SEMI_SPACE_SIZE) ?? "4",
           T3CODE_CLI_PATH: Option.getOrUndefined(input.cliPath),
           [DESKTOP_HOST_SCOPE_ENV]: input.hostScope,
         },

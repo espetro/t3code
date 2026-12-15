@@ -314,6 +314,7 @@ const spawnServer = async () => {
     env: {
       ...process.env,
       T3_PTY_ADAPTER: process.env.T3_PTY_ADAPTER ?? "sidecar",
+      SCRIPTC_NODE_MAX_SEMI_SPACE_SIZE: process.env.SCRIPTC_NODE_MAX_SEMI_SPACE_SIZE ?? "4",
     },
     stdio: [...stdio],
   });

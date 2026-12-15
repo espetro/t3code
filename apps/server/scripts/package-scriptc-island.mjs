@@ -40,6 +40,7 @@ const writeLauncher = (stage, slim) => {
     "#!/bin/sh",
     'HERE=$(cd "$(dirname "$0")" && pwd)',
     'export T3_PTY_ADAPTER="${T3_PTY_ADAPTER:-sidecar}"',
+    'export SCRIPTC_NODE_MAX_SEMI_SPACE_SIZE="${SCRIPTC_NODE_MAX_SEMI_SPACE_SIZE:-4}"',
   ];
   if (slim) {
     lines.push(
