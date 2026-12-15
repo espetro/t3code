@@ -8,6 +8,7 @@ import "./shellServices.ts";
 import "./stateServices.ts";
 import "./desktopServices.ts";
 import "./updateServices.ts";
+import { setMainWindow } from "./windowServices.ts";
 import { setPreviewHost, previewTabCount } from "./previewService.ts";
 
 // Electrobun desktop shell for t3code: window + webview + lifecycle over the
@@ -123,6 +124,7 @@ const createWindow = (url: string) => {
     // runs unsandboxed — same trust posture as the Electron shell.
     sandbox: false,
   });
+  setMainWindow(activeWindow);
   setPreviewHost(activeWindow.id, activeWindow.webview.id);
   probeBridge();
   if (process.env.T3_UPDATE_PROBE === "1") {

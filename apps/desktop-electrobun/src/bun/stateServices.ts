@@ -47,25 +47,6 @@ registerBridgeMethods({
   getHostEnvironmentId: () => hostEnvironmentId(),
   // the updater is not ported; reporting a stable idle state is the honest
   // answer until it is — the alternative is the renderer retrying forever.
-  getUpdateState: () => ({
-    enabled: false,
-    status: "disabled",
-    channel: "latest",
-    currentVersion: "0.1.16",
-    hostArch: process.arch === "arm64" ? "arm64" : process.arch === "x64" ? "x64" : "other",
-    appArch: process.arch === "arm64" ? "arm64" : process.arch === "x64" ? "x64" : "other",
-    runningUnderArm64Translation: false,
-    availableVersion: null,
-    downloadedVersion: null,
-    releaseNotes: [],
-    omittedReleaseCount: 0,
-    downloadPercent: null,
-    checkedAt: null,
-    message: null,
-    errorContext: null,
-    canRetry: false,
-  }),
-  // WSL is a windows-only concept; on linux/mac the state is a constant.
   getWslState: () => ({
     enabled: false,
     distro: null,

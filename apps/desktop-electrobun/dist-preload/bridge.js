@@ -647,7 +647,6 @@
     isCustomFrontend: false,
     getPrimaryPasteEnabled: true,
     getLocalEnvironmentEnabled: true,
-    getWindowFullscreenState: false,
     getWindowZoomFactor: 1
   };
   var invokeMethods = [
@@ -727,9 +726,14 @@
     onWindowFullscreenStateChange: "window-fullscreen-state",
     onUpdateState: "update-state"
   };
+  var windowFullscreenState = false;
+  subscribe("window-fullscreen-state", (payload) => {
+    windowFullscreenState = payload === true;
+  });
   var bridge = {
     connectConfig: null,
     getClientPlatform: () => clientPlatform,
+    getWindowFullscreenState: () => windowFullscreenState,
     getAppBranding: () => null,
     getRelayTelemetryEnabled: () => null,
     getSystemLocale: () => navigator.language ?? null,

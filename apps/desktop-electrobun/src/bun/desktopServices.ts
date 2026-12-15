@@ -1,7 +1,7 @@
 // OS-integration bridge services built on electrobun's own host APIs:
 // file dialogs and clipboard. Semantics mirror the Electron implementations.
 
-import { Utils, Dock } from "electrobun/main";
+import { Utils, Dock, Session } from "electrobun/main";
 import * as fs from "node:fs";
 import { registerBridgeMethods } from "./rpcDispatcher.ts";
 
@@ -63,13 +63,41 @@ registerBridgeMethods({
   // own fetch is constrained by the page origin; the shell has no such
   // boundary. Mirrors the Electron implementation's shape exactly.
   readMedia: async (params) => {
-    if (typeof params !== "string" || params.length === 0) return null;
+    if (typeof params !== "string" || params.length === 0 || !/^https?:/i.test(params)) return null;
+    const maxBytes = 256 * 1024 * 1024;
     try {
-      const response = await fetch(params);
-      const data = new Uint8Array(await response.arrayBuffer());
+      const cookies = Session.defaultSession.cookies.get({ url: params });
+      const cookieHeader = cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join("; ");
+      const response = await fetch(params, {
+        headers: cookieHeader.length > 0 ? { cookie: cookieHeader } : undefined,
+      });
+      const mimeType = response.headers.get("content-type") ?? "";
+      const empty = () => ({ status: response.status, mimeType, data: "" });
+      if (!response.ok || !response.body) return empty();
+      const declared = Number(response.headers.get("content-length") ?? "");
+      if (declared > maxBytes) return { status: 413, mimeType, data: "" };
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      const reader = response.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          return { status: 413, mimeType, data: "" };
+        }
+        chunks.push(value);
+      }
+      const data = new Uint8Array(size);
+      let offset = 0;
+      for (const chunk of chunks) {
+        data.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
       return {
         status: response.status,
-        mimeType: response.headers.get("content-type") ?? "application/octet-stream",
+        mimeType,
         data: Buffer.from(data).toString("base64"),
       };
     } catch {

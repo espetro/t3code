@@ -97,7 +97,6 @@ const syncDefaults = {
   isCustomFrontend: false,
   getPrimaryPasteEnabled: true,
   getLocalEnvironmentEnabled: true,
-  getWindowFullscreenState: false,
   getWindowZoomFactor: 1,
 };
 
@@ -180,9 +179,15 @@ const eventSubscriptions: Record<string, string> = {
   onUpdateState: "update-state",
 };
 
+let windowFullscreenState = false;
+subscribe("window-fullscreen-state", ((payload: unknown) => {
+  windowFullscreenState = payload === true;
+}) as BridgeEventListener);
+
 const bridge: Record<string, unknown> = {
   connectConfig: null,
   getClientPlatform: () => clientPlatform,
+  getWindowFullscreenState: () => windowFullscreenState,
   getAppBranding: () => null,
   getRelayTelemetryEnabled: () => null,
   getSystemLocale: () => navigator.language ?? null,
