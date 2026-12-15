@@ -133,6 +133,20 @@ const nodeBinDirOf = (nodePath: string): string => {
 const backendChildEnvPatch = (): Record<string, string | undefined> =>
   Object.fromEntries(DESKTOP_BACKEND_ENV_NAMES.map((name) => [name, undefined]));
 
+const trimNonEmpty = (value: string | undefined): string | null => {
+  const trimmed = value?.trim() ?? "";
+  return trimmed.length > 0 ? trimmed : null;
+};
+
+const defaultScriptcBackendPath = (input: {
+  readonly environment: DesktopEnvironment.DesktopEnvironment["Service"];
+}): string => {
+  const executableName = input.environment.platform === "win32" ? "t3-island.exe" : "t3-island";
+  return input.environment.isPackaged
+    ? input.environment.path.join(input.environment.resourcesPath, "scriptc-server", executableName)
+    : input.environment.path.join(input.environment.serverRoot, "apps/server/dist", executableName);
+};
+
 const getWslEnvEntryName = (entry: string): string => {
   const slashIndex = entry.indexOf("/");
   return slashIndex === -1 ? entry : entry.slice(0, slashIndex);
@@ -535,10 +549,14 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
   ): Effect.fn.Return<
     DesktopBackendManager.DesktopBackendStartConfig,
     never,
-    DesktopEnvironment.DesktopEnvironment | DesktopServerExposure.DesktopServerExposure
+    | DesktopEnvironment.DesktopEnvironment
+    | DesktopServerExposure.DesktopServerExposure
+    | FileSystem.FileSystem
   > {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const env = yield* HostProcess.Environment;
     const backendExposure = yield* serverExposure.backendConfig;
 
     const bootstrap = {
@@ -563,6 +581,40 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       }),
       ...buildObservabilityFragment(input.observabilitySettings),
     };
+
+    const configuredScriptcBackend = trimNonEmpty(env.T3CODE_DESKTOP_SERVER_BIN);
+    const bundledScriptcBackend = defaultScriptcBackendPath({ environment });
+    const bundledScriptcDeps = environment.path.join(
+      environment.path.dirname(bundledScriptcBackend),
+      "island-deps",
+    );
+    const hasBundledScriptcBackend =
+      configuredScriptcBackend === null &&
+      (yield* fileSystem.exists(bundledScriptcBackend).pipe(Effect.orElseSucceed(() => false))) &&
+      (yield* fileSystem.exists(bundledScriptcDeps).pipe(Effect.orElseSucceed(() => false)));
+    const scriptcBackend =
+      configuredScriptcBackend ?? (hasBundledScriptcBackend ? bundledScriptcBackend : null);
+
+    if (scriptcBackend !== null) {
+      return {
+        executablePath: scriptcBackend,
+        args: ["--bootstrap-fd", "3"],
+        entryPath: scriptcBackend,
+        cwd: environment.backendCwd,
+        env: {
+          ...backendChildEnvPatch(),
+          T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING: "1",
+          T3CODE_CLI_PATH: Option.getOrUndefined(input.cliPath),
+          [DESKTOP_HOST_SCOPE_ENV]: input.hostScope,
+        },
+        extendEnv: true,
+        bootstrap,
+        bootstrapDelivery: "fd3",
+        httpBaseUrl: backendExposure.httpBaseUrl,
+        captureOutput: true,
+        preflightFailure: Option.none(),
+      } satisfies DesktopBackendManager.DesktopBackendStartConfig;
+    }
 
     return {
       executablePath: process.execPath,
@@ -891,6 +943,7 @@ export const make = Effect.gen(function* () {
     }).pipe(
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
       Effect.provideService(DesktopServerExposure.DesktopServerExposure, serverExposure),
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
     );
   });
 

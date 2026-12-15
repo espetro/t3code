@@ -115,6 +115,7 @@ const withHarness = <A, E, R>(
     | DesktopBackendConfiguration.DesktopBackendConfiguration
   >,
   prepared = true,
+  environmentOptions?: (baseDir: string) => Parameters<typeof layerEnvironment>[1],
 ) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -129,7 +130,7 @@ const withHarness = <A, E, R>(
           Layer.provideMerge(DesktopAppSettings.layerTest()),
           Layer.provideMerge(DesktopWslEnvironment.layerTest()),
           Layer.provideMerge(DesktopWslServerTree.layerTest()),
-          Layer.provideMerge(layerEnvironment(baseDir)),
+          Layer.provideMerge(layerEnvironment(baseDir, environmentOptions?.(baseDir))),
         ),
       ),
     );
@@ -276,6 +277,58 @@ describe("DesktopBackendConfiguration", () => {
           first.bootstrap.desktopBootstrapToken,
         );
       }),
+    ),
+  );
+
+  it.effect(
+    "resolvePrimary launches an explicit scriptc backend without Electron Node arguments",
+    () =>
+      withHarness(
+        Effect.gen(function* () {
+          const backend = "/tmp/t3-scriptc-backend-test";
+          const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+
+          const config = yield* configuration.resolvePrimary.pipe(
+            Effect.provideService(HostProcess.Environment, {
+              T3CODE_DESKTOP_SERVER_BIN: backend,
+            }),
+          );
+
+          assert.equal(config.executablePath, backend);
+          assert.deepEqual(config.args, ["--bootstrap-fd", "3"]);
+          assert.equal(config.entryPath, backend);
+          assert.isUndefined(config.env.ELECTRON_RUN_AS_NODE);
+          assert.equal(config.bootstrap.mode, "desktop");
+        }),
+      ),
+  );
+
+  it.effect("resolvePrimary discovers a packaged scriptc backend beside resources", () =>
+    withHarness(
+      Effect.gen(function* () {
+        const environment = yield* DesktopEnvironment.DesktopEnvironment;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const backend = environment.path.join(
+          environment.resourcesPath,
+          "scriptc-server",
+          "t3-island",
+        );
+        yield* fileSystem.makeDirectory(environment.path.dirname(backend), { recursive: true });
+        yield* fileSystem.writeFileString(backend, "");
+        yield* fileSystem.makeDirectory(
+          environment.path.join(environment.path.dirname(backend), "island-deps"),
+        );
+        const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+
+        const config = yield* configuration.resolvePrimary.pipe(
+          Effect.provideService(HostProcess.Environment, {}),
+        );
+
+        assert.equal(config.executablePath, backend);
+        assert.deepEqual(config.args, ["--bootstrap-fd", "3"]);
+      }),
+      true,
+      (baseDir) => ({ resourcesPath: baseDir, platform: "linux" }),
     ),
   );
 
