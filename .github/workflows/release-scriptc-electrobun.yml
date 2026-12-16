@@ -1,6 +1,11 @@
 name: Release scriptc electrobun preview
 
 on:
+  push:
+    branches:
+      - release/scriptc-v060-integration
+    paths:
+      - .github/scriptc-release-trigger
   workflow_dispatch:
     inputs:
       scriptc_release_tag:
