@@ -170,9 +170,9 @@ jobs:
           find artifacts/desktop -type f \( -name '*.tar.zst' -o -name '*.patch' -o -name '*update.json' -o -name '*checksum.json' -o -name '*.dmg' \) -exec cp {} upload/ \;
           test "$(find upload -type f | wc -l)" -gt 0
           (cd upload && sha256sum * > SHA256SUMS.txt)
-          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --notes "scriptc/Electrobun binaries for Linux x64/arm64 and macOS x64/arm64."
+          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "$RELEASE_TAG" --notes "scriptc/Electrobun binaries for Linux x64/arm64 and macOS x64/arm64."
           fi
-          gh release upload "$RELEASE_TAG" upload/* --clobber
-          gh release edit "$RELEASE_TAG" --notes $'scriptc/Electrobun server and desktop binaries for Linux x64/arm64 and macOS x64/arm64.\n\nBuilt with AI assistance (Devin, SWE-2.1).'
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" upload/* --clobber
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --notes $'scriptc/Electrobun server and desktop binaries for Linux x64/arm64 and macOS x64/arm64.\n\nBuilt with AI assistance (Devin, SWE-2.1).'
           find upload -maxdepth 1 -type f -printf '%f %s bytes\n' | sort
