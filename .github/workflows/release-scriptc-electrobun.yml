@@ -70,8 +70,8 @@ jobs:
       - name: Download the scriptc toolchain
         shell: bash
         env:
-          SCRIPTC_TAG: ${{ inputs.scriptc_release_tag }}
-          SCRIPTC_VERSION: ${{ inputs.scriptc_version }}
+          SCRIPTC_TAG: ${{ inputs.scriptc_release_tag || 'v0.6.0-t3' }}
+          SCRIPTC_VERSION: ${{ inputs.scriptc_version || '0.6.0' }}
           SCRIPTC_TARGET: ${{ matrix.scriptc_target }}
           LIBNODE_TARGET: ${{ matrix.libnode_target }}
         run: |
@@ -146,7 +146,7 @@ jobs:
 
   release:
     name: Update the GitHub release
-    if: inputs.release_tag != ''
+    if: github.event_name == 'push' || inputs.release_tag != ''
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -162,7 +162,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ inputs.release_tag || 'v0.1.16-scriptc.10' }}
         run: |
           set -euo pipefail
           mkdir -p upload
@@ -171,8 +171,8 @@ jobs:
           test "$(find upload -type f | wc -l)" -gt 0
           (cd upload && sha256sum * > SHA256SUMS.txt)
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --prerelease --title "$RELEASE_TAG — scriptc/electrobun preview" --notes "Preview build of the scriptc/Electrobun port. Expect rough edges."
+            gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --notes "scriptc/Electrobun binaries for Linux x64/arm64 and macOS x64/arm64."
           fi
           gh release upload "$RELEASE_TAG" upload/* --clobber
-          gh release edit "$RELEASE_TAG" --notes $'Preview build of the scriptc/Electrobun port. Server and desktop binaries are attached for Linux x64/arm64 and macOS x64/arm64. Expect rough edges; this is not feature-complete yet.\n\nBuilt with AI assistance (Devin, SWE-2.1).'
+          gh release edit "$RELEASE_TAG" --notes $'scriptc/Electrobun server and desktop binaries for Linux x64/arm64 and macOS x64/arm64.\n\nBuilt with AI assistance (Devin, SWE-2.1).'
           find upload -maxdepth 1 -type f -printf '%f %s bytes\n' | sort
