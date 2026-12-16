@@ -97,6 +97,12 @@ jobs:
             --artifact-commit "${{ inputs.artifact_commit }}" \
             --environment-label "${{ inputs.environment_label }}"
 
+      - name: Validate benchmark result schema
+        run: |
+          ./node_modules/.bin/vpx benchmarks/scriptc/validate-matrix.ts \
+            benchmarks/scriptc/server-matrix-schema.json \
+            benchmark-results.json
+
       - name: Render benchmark charts
         run: |
           python3 benchmarks/scriptc/render_server_matrix_charts.py \
@@ -184,6 +190,12 @@ jobs:
             --benchmark-revision "${{ github.sha }}" \
             --artifact-commit "${{ inputs.artifact_commit }}" \
             --environment-label "${{ inputs.environment_label }}"
+
+      - name: Validate desktop benchmark result schema
+        run: |
+          ./node_modules/.bin/vpx benchmarks/scriptc/validate-matrix.ts \
+            benchmarks/scriptc/server-matrix-schema.json \
+            desktop-benchmark-results.json
 
       - name: Render desktop benchmark charts
         run: |
