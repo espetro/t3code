@@ -40,6 +40,14 @@ on:
         description: libnode packaging shape recorded in the result metadata
         type: string
         default: embedded
+      artifact_commit:
+        description: Source commit of the already-built artifacts; must match across cells used for cross-OS causality comparisons
+        type: string
+        default: ""
+      environment_label:
+        description: Environment label recorded in the result metadata, such as clean-container or realistic-linux-desktop
+        type: string
+        default: github-runner
       runs:
         description: Interleaved runs per variant; use at least 5 for promotion claims
         type: number
@@ -85,7 +93,9 @@ jobs:
             --runs "${{ inputs.runs }}" \
             --build-shape "${{ inputs.build_shape }}" \
             --libnode-shape "${{ inputs.libnode_shape }}" \
-            --benchmark-revision "${{ github.sha }}"
+            --benchmark-revision "${{ github.sha }}" \
+            --artifact-commit "${{ inputs.artifact_commit }}" \
+            --environment-label "${{ inputs.environment_label }}"
 
       - name: Render benchmark charts
         run: |
@@ -171,7 +181,9 @@ jobs:
             --runs "${{ inputs.runs }}" \
             --build-shape "${{ inputs.build_shape }}" \
             --libnode-shape "${{ inputs.libnode_shape }}" \
-            --benchmark-revision "${{ github.sha }}"
+            --benchmark-revision "${{ github.sha }}" \
+            --artifact-commit "${{ inputs.artifact_commit }}" \
+            --environment-label "${{ inputs.environment_label }}"
 
       - name: Render desktop benchmark charts
         run: |

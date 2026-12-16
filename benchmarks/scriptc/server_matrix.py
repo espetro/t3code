@@ -470,6 +470,8 @@ def main() -> int:
     parser.add_argument("--build-shape", default="unspecified")
     parser.add_argument("--libnode-shape", default="unspecified")
     parser.add_argument("--benchmark-revision", default=None)
+    parser.add_argument("--artifact-commit", default=None)
+    parser.add_argument("--environment-label", default=None)
     args = parser.parse_args()
 
     repo = args.repo.resolve()
@@ -512,8 +514,9 @@ def main() -> int:
         "build": {
             "shape": args.build_shape,
             "libnodeShape": args.libnode_shape,
+            "sourceCommit": args.artifact_commit,
         },
-        "machine": machine_metadata(),
+        "machine": {**machine_metadata(), "environmentLabel": args.environment_label},
         "run": {
             "runs": args.runs,
             "order": "interleaved-run-index-then-variant",

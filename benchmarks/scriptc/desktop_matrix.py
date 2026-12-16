@@ -434,6 +434,8 @@ def main() -> int:
     parser.add_argument("--build-shape", default="electrobun-scriptc-island")
     parser.add_argument("--libnode-shape", default="embedded")
     parser.add_argument("--benchmark-revision", default=None)
+    parser.add_argument("--artifact-commit", default=None)
+    parser.add_argument("--environment-label", default=None)
     args = parser.parse_args()
 
     repo = args.repo.resolve()
@@ -461,8 +463,12 @@ def main() -> int:
         "benchmarkRevision": args.benchmark_revision,
         "target": "desktop",
         "repository": {"path": str(repo), "commit": git_commit(repo), "dirty": git_dirty(repo)},
-        "build": {"shape": args.build_shape, "libnodeShape": args.libnode_shape},
-        "machine": machine_metadata(),
+        "build": {
+            "shape": args.build_shape,
+            "libnodeShape": args.libnode_shape,
+            "sourceCommit": args.artifact_commit,
+        },
+        "machine": {**machine_metadata(), "environmentLabel": args.environment_label},
         "run": {
             "runs": args.runs,
             "order": "interleaved-run-index-then-variant",

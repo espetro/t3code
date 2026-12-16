@@ -35,7 +35,8 @@
       "required": ["shape", "libnodeShape"],
       "properties": {
         "shape": { "type": "string" },
-        "libnodeShape": { "type": "string" }
+        "libnodeShape": { "type": "string" },
+        "sourceCommit": { "type": ["string", "null"] }
       }
     },
     "machine": {
@@ -49,7 +50,8 @@
         "cpuCount": { "type": ["integer", "null"] },
         "container": { "type": "boolean" },
         "display": { "type": ["string", "null"] },
-        "sessionType": { "type": ["string", "null"] }
+        "sessionType": { "type": ["string", "null"] },
+        "environmentLabel": { "type": ["string", "null"] }
       }
     },
     "run": {
