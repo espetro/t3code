@@ -1,0 +1,171 @@
+name: Release scriptc electrobun preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      scriptc_release_tag:
+        description: espetro/scriptc release tag containing the compiler and libnode assets
+        type: string
+        default: v0.6.0-t3
+      scriptc_version:
+        description: scriptc version used in standalone compiler asset names
+        type: string
+        default: 0.6.0
+      release_tag:
+        description: t3code release tag to update; empty only uploads workflow artifacts
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-scriptc-electrobun-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-24.04
+            arch: x64
+            scriptc_target: linux-x64-gnu
+            libnode_target: linux-x64-gnu
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            arch: arm64
+            scriptc_target: linux-arm64-gnu
+            libnode_target: linux-arm64-gnu
+          - platform: darwin-arm64
+            runner: macos-15
+            arch: arm64
+            scriptc_target: darwin-arm64
+            libnode_target: darwin-arm64
+          - platform: darwin-x64
+            runner: macos-13
+            arch: x64
+            scriptc_target: darwin-x64
+            libnode_target: darwin-x64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup Vite+ and dependencies
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - name: Download the scriptc toolchain
+        shell: bash
+        env:
+          SCRIPTC_TAG: ${{ inputs.scriptc_release_tag }}
+          SCRIPTC_VERSION: ${{ inputs.scriptc_version }}
+          SCRIPTC_TARGET: ${{ matrix.scriptc_target }}
+          LIBNODE_TARGET: ${{ matrix.libnode_target }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/scriptc" "$RUNNER_TEMP/libnode"
+          compiler_asset="scriptc-${SCRIPTC_VERSION}-${SCRIPTC_TARGET}.tar.gz"
+          libnode_asset="scriptc-libnode-${LIBNODE_TARGET}.tar.gz"
+          base="https://github.com/espetro/scriptc/releases/download/${SCRIPTC_TAG}"
+          curl -fL --retry 3 "$base/$compiler_asset" -o "$RUNNER_TEMP/compiler.tar.gz"
+          curl -fL --retry 3 "$base/$libnode_asset" -o "$RUNNER_TEMP/libnode.tar.gz"
+          tar -xzf "$RUNNER_TEMP/compiler.tar.gz" -C "$RUNNER_TEMP/scriptc"
+          tar -xzf "$RUNNER_TEMP/libnode.tar.gz" -C "$RUNNER_TEMP/libnode"
+          chmod +x "$RUNNER_TEMP/scriptc/bin/scriptc"
+          libnode_dir="$RUNNER_TEMP/libnode"
+          if ! compgen -G "$libnode_dir/libnode*" >/dev/null; then
+            libnode_dir="$(find "$RUNNER_TEMP/libnode" -mindepth 1 -maxdepth 1 -type d | head -1)"
+          fi
+          test -n "$libnode_dir"
+          echo "SCRIPTC_CLI=$RUNNER_TEMP/scriptc/bin/scriptc" >> "$GITHUB_ENV"
+          echo "SCRIPTC_LIBNODE=$libnode_dir" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/scriptc/bin/scriptc" --version
+          ls -la "$libnode_dir" | head
+
+      - name: Build the web client
+        run: vp run --filter @t3tools/web build
+
+      - name: Build the scriptc island server
+        shell: bash
+        run: |
+          node apps/server/scripts/scriptc-island.ts build \
+            --scriptc-cli "$SCRIPTC_CLI" \
+            --scriptc-libnode "$SCRIPTC_LIBNODE"
+
+      - name: Package the scriptc island server
+        run: node apps/server/scripts/scriptc-island.ts package
+
+      - name: Sync electrobun
+        working-directory: apps/desktop-electrobun
+        run: ./node_modules/.bin/electrobun sync --env=stable --arch=${{ matrix.arch }}
+
+      - name: Patch the electrobun devkit exports
+        working-directory: apps/desktop-electrobun
+        run: node scripts/patch-devkit-exports.mjs
+
+      - name: Build the electrobun desktop app
+        working-directory: apps/desktop-electrobun
+        run: ./node_modules/.bin/electrobun build --env=stable --arch=${{ matrix.arch }}
+
+      - name: Stage release artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/release-artifacts"
+          mkdir -p "$stage/server" "$stage/desktop"
+          cp apps/server/dist/release-island/*.tar.xz "$stage/server/"
+          if [ -d apps/desktop-electrobun/artifacts ]; then
+            cp -R apps/desktop-electrobun/artifacts/. "$stage/desktop/"
+          fi
+          find "$stage" -type f -print | sort
+          test "$(find "$stage/server" -type f | wc -l)" -ge 3
+          test "$(find "$stage/desktop" -type f | wc -l)" -ge 2
+          cp -R "$stage"/. release-artifacts/
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scriptc-electrobun-${{ matrix.platform }}
+          path: release-artifacts
+          retention-days: 30
+
+  release:
+    name: Update the GitHub release
+    if: inputs.release_tag != ''
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: scriptc-electrobun-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Upload release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p upload
+          find artifacts/server -type f -name '*.tar.xz' -exec cp {} upload/ \;
+          find artifacts/desktop -type f \( -name '*.tar.zst' -o -name '*.patch' -o -name '*update.json' -o -name '*checksum.json' -o -name '*.dmg' \) -exec cp {} upload/ \;
+          test "$(find upload -type f | wc -l)" -gt 0
+          (cd upload && sha256sum * > SHA256SUMS.txt)
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --prerelease --title "$RELEASE_TAG — scriptc/electrobun preview" --notes "Preview build of the scriptc/Electrobun port. Expect rough edges."
+          fi
+          gh release upload "$RELEASE_TAG" upload/* --clobber
+          gh release edit "$RELEASE_TAG" --notes $'Preview build of the scriptc/Electrobun port. Server and desktop binaries are attached for Linux x64/arm64 and macOS x64/arm64. Expect rough edges; this is not feature-complete yet.\n\nBuilt with AI assistance (Devin, SWE-2.1).'
+          find upload -maxdepth 1 -type f -printf '%f %s bytes\n' | sort
