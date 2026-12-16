@@ -28,6 +28,10 @@ on:
         description: Optional URL of the already-built candidate desktop artifact
         type: string
         default: ""
+      desktop_variants:
+        description: Optional newline-separated name=URL desktop matrix cells; overrides baseline/candidate desktop inputs
+        type: string
+        default: ""
       build_shape:
         description: Build/deployment shape recorded in the result metadata
         type: string
@@ -101,7 +105,7 @@ jobs:
 
   desktop-matrix:
     name: Desktop matrix (${{ inputs.runner }})
-    if: ${{ inputs.desktop_baseline_url != '' && inputs.desktop_candidate_url != '' && startsWith(inputs.runner, 'ubuntu-') }}
+    if: ${{ ((inputs.desktop_baseline_url != '' && inputs.desktop_candidate_url != '') || inputs.desktop_variants != '') && startsWith(inputs.runner, 'ubuntu-') }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 90
     steps:
@@ -118,22 +122,50 @@ jobs:
         env:
           BASELINE_URL: ${{ inputs.desktop_baseline_url }}
           CANDIDATE_URL: ${{ inputs.desktop_candidate_url }}
+          DESKTOP_VARIANTS: ${{ inputs.desktop_variants }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/desktop-artifacts"
-          curl -fL --retry 3 "$BASELINE_URL" -o "$RUNNER_TEMP/desktop-artifacts/baseline.artifact"
-          curl -fL --retry 3 "$CANDIDATE_URL" -o "$RUNNER_TEMP/desktop-artifacts/candidate.artifact"
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import subprocess
+
+          artifact_dir = pathlib.Path(os.environ["RUNNER_TEMP"]) / "desktop-artifacts"
+          variants = os.environ.get("DESKTOP_VARIANTS", "").strip()
+          entries = []
+          if variants:
+              for line in variants.splitlines():
+                  line = line.strip()
+                  if not line:
+                      continue
+                  name, url = line.split("=", 1)
+                  entries.append((name.strip(), url.strip()))
+          else:
+              entries = [
+                  ("baseline", os.environ["BASELINE_URL"]),
+                  ("candidate", os.environ["CANDIDATE_URL"]),
+              ]
+          output = []
+          for name, url in entries:
+              if not name or "/" in name or not url:
+                  raise SystemExit(f"invalid desktop variant entry: {name}={url}")
+              target = artifact_dir / f"{name}.artifact"
+              subprocess.run(["curl", "-fL", "--retry", "3", url, "-o", str(target)], check=True)
+              output.append(f"{name}={target}")
+          (artifact_dir / "variants.txt").write_text("\n".join(output) + "\n")
+          PY
           sha256sum "$RUNNER_TEMP/desktop-artifacts"/*.artifact
 
       - name: Run interleaved desktop matrix
         shell: bash
-        env:
-          BASELINE_ARTIFACT: ${{ runner.temp }}/desktop-artifacts/baseline.artifact
-          CANDIDATE_ARTIFACT: ${{ runner.temp }}/desktop-artifacts/candidate.artifact
         run: |
+          variant_args=()
+          while IFS= read -r variant; do
+            variant_args+=(--variant "$variant")
+          done < "$RUNNER_TEMP/desktop-artifacts/variants.txt"
           python3 benchmarks/scriptc/desktop_matrix.py \
-            --variant "baseline=$BASELINE_ARTIFACT" \
-            --variant "candidate=$CANDIDATE_ARTIFACT" \
+            "${variant_args[@]}" \
             --out desktop-benchmark-results.json \
             --runs "${{ inputs.runs }}" \
             --build-shape "${{ inputs.build_shape }}" \

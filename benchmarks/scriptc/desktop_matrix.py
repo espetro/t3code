@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Interleaved electrobun desktop artifact matrix.
+"""Interleaved desktop artifact matrix.
 
-The desktop adapter owns packaging and process control only. It currently measures
-installation, shell startup to the native bridge probe, and process-tree memory.
+The desktop adapter owns packaging and process control only. It measures optional
+installation, cross-shell backend startup through the server trace, and process-tree
+memory for Electron archives/AppImages and electrobun installer archives. Shell-specific
+bridge probes are retained as metadata but are never the cross-shell startup milestone.
 Authenticated UI/RPC traffic is intentionally not faked here; server flows belong
 to server_matrix.py until the desktop bootstrap credential path has a supported
 benchmark hook.
@@ -50,10 +52,14 @@ class DesktopVariant:
     name: str
     artifact: Path
     extracted: Path
-    installer: Path
+    launcher: Path
+    installer: Path | None
     artifact_sha256: str
     artifact_bytes: int
-    installer_sha256: str
+    launcher_sha256: str
+    packaging: str
+    shell: str
+    launch_args: list[str]
 
 
 def find_installer(root: Path) -> Path:
@@ -66,6 +72,34 @@ def find_installer(root: Path) -> Path:
     return installer
 
 
+def find_direct_launcher(root: Path) -> tuple[Path, str, str]:
+    if platform.system() == "Darwin":
+        apps = sorted(root.rglob("*.app"))
+        for app in apps:
+            macos = app / "Contents" / "MacOS"
+            if not macos.is_dir():
+                continue
+            executables = [path for path in macos.iterdir() if path.is_file()]
+            if executables:
+                return executables[0], "electron-macos-app", "electron"
+        raise RuntimeError(f"no packaged .app launcher found under {root}")
+
+    asar_matches = sorted(root.rglob("resources/app.asar"))
+    for asar in asar_matches:
+        app_root = asar.parent.parent
+        candidates = [
+            path
+            for path in app_root.iterdir()
+            if path.is_file()
+            and path.name not in {"chrome-sandbox"}
+            and (os.access(path, os.X_OK) or path.name.lower() in {"t3", "t3 code", "t3code", "t3-code"})
+        ]
+        if candidates:
+            candidates.sort(key=lambda path: ("t3" not in path.name.lower(), str(path)))
+            return candidates[0], "electron-linux-archive", "electron"
+    raise RuntimeError(f"no direct Electron desktop launcher found under {root}")
+
+
 def prepare_desktop_variant(spec: str, workdir: Path) -> DesktopVariant:
     if "=" not in spec:
         raise RuntimeError(f"variant must use name=path: {spec}")
@@ -76,16 +110,55 @@ def prepare_desktop_variant(spec: str, workdir: Path) -> DesktopVariant:
     if not artifact.is_file():
         raise RuntimeError(f"variant artifact is not a file: {artifact}")
     extracted = workdir / "artifacts" / name
+    artifact_sha256 = sha256_file(artifact)
+    artifact_bytes = artifact.stat().st_size
+    if artifact.open("rb").read(4) == b"\x7fELF":
+        artifact.chmod(artifact.stat().st_mode | 0o111)
+        return DesktopVariant(
+            name=name,
+            artifact=artifact,
+            extracted=extracted,
+            launcher=artifact,
+            installer=None,
+            artifact_sha256=artifact_sha256,
+            artifact_bytes=artifact_bytes,
+            launcher_sha256=artifact_sha256,
+            packaging="electron-appimage",
+            shell="electron",
+            launch_args=["--no-sandbox", "--remote-debugging-port=0"],
+        )
+
     extract_archive(artifact, extracted)
-    installer = find_installer(extracted)
+    try:
+        installer = find_installer(extracted)
+    except RuntimeError:
+        launcher, packaging, shell = find_direct_launcher(extracted)
+        launcher.chmod(launcher.stat().st_mode | 0o111)
+        return DesktopVariant(
+            name=name,
+            artifact=artifact,
+            extracted=extracted,
+            launcher=launcher,
+            installer=None,
+            artifact_sha256=artifact_sha256,
+            artifact_bytes=artifact_bytes,
+            launcher_sha256=sha256_file(launcher),
+            packaging=packaging,
+            shell=shell,
+            launch_args=["--no-sandbox", "--remote-debugging-port=0"],
+        )
     return DesktopVariant(
         name=name,
         artifact=artifact,
         extracted=extracted,
+        launcher=installer,
         installer=installer,
-        artifact_sha256=sha256_file(artifact),
-        artifact_bytes=artifact.stat().st_size,
-        installer_sha256=sha256_file(installer),
+        artifact_sha256=artifact_sha256,
+        artifact_bytes=artifact_bytes,
+        launcher_sha256=sha256_file(installer),
+        packaging="electrobun-installer-archive",
+        shell="electrobun-webkit",
+        launch_args=[],
     )
 
 
@@ -104,7 +177,9 @@ def clean_environment(home: Path) -> dict[str, str]:
     return env
 
 
-def install_desktop(variant: DesktopVariant, home: Path, log_path: Path) -> float:
+def install_desktop(variant: DesktopVariant, home: Path, log_path: Path) -> float | None:
+    if variant.installer is None:
+        return None
     started = time.perf_counter()
     with log_path.open("ab") as log:
         result = subprocess.run(
@@ -130,10 +205,26 @@ def find_installed_launcher(home: Path) -> Path:
     return launcher
 
 
-def launch_command(launcher: Path) -> list[str]:
+def launch_command(variant: DesktopVariant, launcher: Path) -> list[str]:
+    command = [str(launcher), *variant.launch_args]
     if platform.system() == "Linux" and shutil.which("xvfb-run"):
-        return ["xvfb-run", "-a", str(launcher)]
-    return [str(launcher)]
+        return ["xvfb-run", "-a", *command]
+    return command
+
+
+def server_startup_complete(trace_path: Path) -> bool:
+    try:
+        with trace_path.open(errors="replace") as handle:
+            for line in handle:
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if event.get("type") == "effect-span" and event.get("name") == "server.startup":
+                    return True
+    except OSError:
+        pass
+    return False
 
 
 def launch_log_value(log_path: Path, pattern: re.Pattern[str]) -> re.Match[str] | None:
@@ -176,20 +267,20 @@ def measure_desktop_run(
 ) -> dict[str, Any]:
     if platform.system() not in {"Linux", "Darwin"}:
         raise RuntimeError(f"unsupported desktop benchmark platform: {platform.system()}")
-    if platform.system() == "Darwin":
-        raise RuntimeError("Darwin desktop packaging adapter is not implemented yet")
+    if platform.system() == "Darwin" and variant.packaging != "electron-macos-app":
+        raise RuntimeError(f"unsupported Darwin desktop packaging adapter: {variant.packaging}")
     run_home = workdir / "homes" / f"{variant.name}-{run_index}"
     shutil.rmtree(run_home, ignore_errors=True)
     run_home.mkdir(parents=True)
     log_path = run_home / "desktop.log"
     log_path.touch()
     install_ms = install_desktop(variant, run_home, log_path)
-    launcher = find_installed_launcher(run_home)
+    launcher = find_installed_launcher(run_home) if variant.installer is not None else variant.launcher
 
     started = time.perf_counter()
     with log_path.open("ab") as log:
         process = subprocess.Popen(
-            launch_command(launcher),
+            launch_command(variant, launcher),
             cwd=launcher.parent,
             env=clean_environment(run_home),
             stdout=log,
@@ -200,7 +291,10 @@ def measure_desktop_run(
             deadline = time.monotonic() + 30
             shell_open_ms: float | None = None
             bridge_probe_ms: float | None = None
+            server_ready_ms: float | None = None
+            server_ready_monotonic: float | None = None
             port: int | None = None
+            trace_path = run_home / ".t3" / "userdata" / "logs" / "server.trace.ndjson"
             while time.monotonic() < deadline:
                 if process.poll() is not None:
                     raise RuntimeError(f"desktop exited with {process.returncode}; log={log_path.read_text(errors='replace')[-1600:]}")
@@ -209,12 +303,18 @@ def measure_desktop_run(
                 if shell_match and shell_open_ms is None:
                     shell_open_ms = round(elapsed_ms, 1)
                     port = int(shell_match.group(1))
-                if launch_log_value(log_path, BRIDGE_PROBE):
+                if launch_log_value(log_path, BRIDGE_PROBE) and bridge_probe_ms is None:
                     bridge_probe_ms = round(elapsed_ms, 1)
+                if server_ready_ms is None and server_startup_complete(trace_path):
+                    server_ready_ms = round(elapsed_ms, 1)
+                    server_ready_monotonic = time.monotonic()
+                if server_ready_monotonic is not None and (
+                    bridge_probe_ms is not None or time.monotonic() >= server_ready_monotonic + 0.5
+                ):
                     break
                 time.sleep(0.025)
-            if bridge_probe_ms is None:
-                raise RuntimeError(f"desktop bridge probe did not appear; log={log_path.read_text(errors='replace')[-1600:]}")
+            if server_ready_ms is None:
+                raise RuntimeError(f"server startup span did not appear; log={log_path.read_text(errors='replace')[-1600:]}")
 
             time.sleep(idle_seconds)
             idle_memory_mb, memory_metric = app_memory_mb(process.pid)
@@ -225,7 +325,7 @@ def measure_desktop_run(
             return {
                 "runIndex": run_index,
                 "port": port,
-                "startupMs": bridge_probe_ms,
+                "startupMs": server_ready_ms,
                 "memoryMetric": memory_metric,
                 "idleMemoryMb": idle_memory_mb,
                 "beforeLoadMemoryMb": None,
@@ -234,11 +334,14 @@ def measure_desktop_run(
                 "scenarios": [],
                 "logSha256": sha256_file(log_path),
                 "desktop": {
-                    "adapter": "linux-electrobun-installer",
+                    "adapter": f"{platform.system().lower()}-{variant.packaging}",
+                    "packaging": variant.packaging,
+                    "shell": variant.shell,
                     "installMs": install_ms,
                     "shellOpenMs": shell_open_ms,
                     "bridgeProbeMs": bridge_probe_ms,
-                    "startupMilestone": "desktopBridge probe in launcher stdout, not first meaningful paint",
+                    "backendReadyMs": server_ready_ms,
+                    "startupMilestone": "server.startup root span completion in userdata/logs/server.trace.ndjson, not first meaningful paint",
                     "steadyStateMemory": steady_memory,
                     "scenarioLoad": "not-run: no supported desktop bootstrap credential benchmark hook",
                 },
@@ -249,7 +352,7 @@ def measure_desktop_run(
 
 def summarize_desktop(measurements: list[dict[str, Any]]) -> dict[str, Any]:
     startup = [float(row["startupMs"]) for row in measurements]
-    install = [float(row["desktop"]["installMs"]) for row in measurements]
+    install = [float(row["desktop"]["installMs"]) for row in measurements if row["desktop"]["installMs"] is not None]
     idle = [float(row["idleMemoryMb"]) for row in measurements if row["idleMemoryMb"] is not None]
     after = [float(row["afterLoadMemoryMb"]) for row in measurements if row["afterLoadMemoryMb"] is not None]
     return {
@@ -258,7 +361,7 @@ def summarize_desktop(measurements: list[dict[str, Any]]) -> dict[str, Any]:
         "afterLoadMemoryMb": {"median": round(statistics.median(after), 1), "values": after} if after else None,
         "scenarioErrors": 0,
         "desktop": {
-            "installMs": {"median": round(statistics.median(install), 1), "values": install},
+            "installMs": {"median": round(statistics.median(install), 1), "values": install} if install else None,
         },
     }
 
@@ -268,7 +371,7 @@ def main() -> int:
     parser.add_argument("--variant", action="append", required=True, help="name=/path/desktop-archive.tar.xz")
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--idle-seconds", type=float, default=3)
     parser.add_argument("--settle-seconds", type=float, default=5)
     parser.add_argument("--build-shape", default="electrobun-scriptc-island")
@@ -318,8 +421,14 @@ def main() -> int:
                     "path": str(variant.artifact),
                     "sha256": variant.artifact_sha256,
                     "bytes": variant.artifact_bytes,
-                    "executable": str(variant.installer.relative_to(variant.extracted)),
-                    "executableSha256": variant.installer_sha256,
+                    "executable": (
+                        str(variant.launcher.relative_to(variant.extracted))
+                        if variant.launcher.is_relative_to(variant.extracted)
+                        else str(variant.launcher)
+                    ),
+                    "executableSha256": variant.launcher_sha256,
+                    "packaging": variant.packaging,
+                    "shell": variant.shell,
                 },
                 "measurements": measurements[variant.name],
                 "summary": summarize_desktop(measurements[variant.name]),
