@@ -198,17 +198,24 @@ def collect_panels(data: dict[str, Any]) -> list[tuple[str, list[str], dict[str,
         name: {"server startup": (summary_values(data, "startupMs").get(name))}
         for name in names
     }
-    return [
+    panels = [
         ("Startup", ["server startup"], startup, "ms"),
         ("Process-tree memory", ["idle", "load peak", "settled after load"], memory, "MB"),
-        ("Authenticated RPC throughput", scenarios, throughput, "req/s"),
-        ("Authenticated RPC p95 latency", scenarios, p95, "ms"),
     ]
+    if scenarios:
+        panels.extend(
+            [
+                ("Authenticated RPC throughput", scenarios, throughput, "req/s"),
+                ("Authenticated RPC p95 latency", scenarios, p95, "ms"),
+            ]
+        )
+    return panels
 
 
 def svg_document(data: dict[str, Any], orientation: str) -> str:
     names = [variant["name"] for variant in data["variants"]]
     panels = collect_panels(data)
+    title = f"t3code scriptc {data.get('target', 'server')} matrix"
     width = 1180 if orientation == "horizontal" else 1420
     parts = []
     if orientation == "horizontal":
@@ -218,7 +225,7 @@ def svg_document(data: dict[str, Any], orientation: str) -> str:
         height = 125 + sum(heights) + 72
         parts.append(f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" font-family="Inter, ui-sans-serif, system-ui, sans-serif">')
         parts.append(rect(0, 0, width, height, "#ffffff"))
-        parts.append(text(34, 34, "t3code scriptc server matrix", 22, weight="700"))
+        parts.append(text(34, 34, title, 22, weight="700"))
         legend_svg, _ = legend(names, 34, 61)
         parts.append(legend_svg)
         y = 92.0
@@ -231,7 +238,7 @@ def svg_document(data: dict[str, Any], orientation: str) -> str:
         height = int(112 + panel_height * ((len(panels) + 1) // 2) + 76)
         parts.append(f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" font-family="Inter, ui-sans-serif, system-ui, sans-serif">')
         parts.append(rect(0, 0, width, height, "#ffffff"))
-        parts.append(text(34, 34, "t3code scriptc server matrix", 22, weight="700"))
+        parts.append(text(34, 34, title, 22, weight="700"))
         legend_svg, _ = legend(names, 34, 61)
         parts.append(legend_svg)
         for index, (title, groups, values, unit) in enumerate(panels):

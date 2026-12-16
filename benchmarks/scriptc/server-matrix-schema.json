@@ -19,6 +19,7 @@
     "generatedAt": { "type": "string", "format": "date-time" },
     "startedAt": { "type": "string", "format": "date-time" },
     "comparisonScope": { "const": "within-platform-only" },
+    "target": { "type": "string", "enum": ["server", "desktop"], "default": "server" },
     "benchmarkRevision": { "type": ["string", "null"] },
     "repository": {
       "type": "object",
@@ -129,7 +130,8 @@
                     }
                   }
                 },
-                "logSha256": { "type": "string" }
+                "logSha256": { "type": "string" },
+                "desktop": { "type": "object" }
               }
             }
           },

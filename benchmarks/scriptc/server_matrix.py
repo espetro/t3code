@@ -266,8 +266,9 @@ def prepare_variant(spec: str, workdir: Path) -> Variant:
 
 
 class MemorySampler:
-    def __init__(self, pid: int):
+    def __init__(self, pid: int, measure: Any = memory_mb):
         self.pid = pid
+        self.measure = measure
         self.samples: list[float] = []
         self.errors = 0
         self.stop_event = threading.Event()
@@ -275,7 +276,7 @@ class MemorySampler:
 
     def _run(self) -> None:
         while not self.stop_event.is_set():
-            value, _unit = memory_mb(self.pid)
+            value, _unit = self.measure(self.pid)
             if value is None:
                 self.errors += 1
             else:
