@@ -369,7 +369,9 @@ def summarize_desktop(measurements: list[dict[str, Any]]) -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--variant", action="append", required=True, help="name=/path/desktop-archive.tar.xz")
-    parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[2])
+    script_path = Path(__file__).resolve()
+    default_repo = script_path.parents[2] if len(script_path.parents) > 2 else Path.cwd()
+    parser.add_argument("--repo", type=Path, default=default_repo)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--idle-seconds", type=float, default=3)

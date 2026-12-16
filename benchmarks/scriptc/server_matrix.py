@@ -19,6 +19,7 @@ import signal
 import statistics
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -73,11 +74,20 @@ def extract_archive(archive: Path, target: Path) -> None:
         magic = handle.read(4)
     if magic.startswith(b"PK\x03\x04"):
         with zipfile.ZipFile(archive) as zf:
-            zf.extractall(target)
+            for info in zf.infolist():
+                extracted = zf.extract(info, target)
+                mode = info.external_attr >> 16
+                if mode:
+                    os.chmod(extracted, mode)
         return
-    # Defer tar shapes to the platform tar. That covers compressed tar archives
-    # consistently across the Linux and macOS runners, including tar.zst where
-    # the runner image provides zstd support.
+    try:
+        with tarfile.open(archive) as tf:
+            tf.extractall(target)
+        return
+    except tarfile.TarError:
+        pass
+    # Python tarfile has no zstd filter on every supported runner. Defer that shape
+    # to the platform tar where the runner image provides zstd support.
     result = subprocess.run(["tar", "-xf", str(archive), "-C", str(target)], capture_output=True, text=True)
     if result.returncode != 0:
         raise RuntimeError(f"could not extract {archive}: {result.stderr[-800:]}")
