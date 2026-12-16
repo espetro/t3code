@@ -48,7 +48,7 @@ jobs:
             scriptc_target: darwin-arm64
             libnode_target: darwin-arm64
           - platform: darwin-x64
-            runner: macos-13
+            runner: macos-15-intel
             arch: x64
             scriptc_target: darwin-x64
             libnode_target: darwin-x64
