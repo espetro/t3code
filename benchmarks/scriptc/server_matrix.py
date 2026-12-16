@@ -69,8 +69,9 @@ def git_dirty(repo: Path) -> bool | None:
 
 def extract_archive(archive: Path, target: Path) -> None:
     target.mkdir(parents=True, exist_ok=True)
-    name = archive.name.lower()
-    if name.endswith(".zip"):
+    with archive.open("rb") as handle:
+        magic = handle.read(4)
+    if magic.startswith(b"PK\x03\x04"):
         with zipfile.ZipFile(archive) as zf:
             zf.extractall(target)
         return
