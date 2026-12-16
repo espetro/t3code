@@ -109,11 +109,19 @@ const toJson = (value: unknown) => JSON.stringify(value);
 
 const defaultLibnode = Effect.gen(function* () {
   const path = yield* Path.Path;
+  const platform = yield* HostProcess.Platform;
+  const arch = yield* HostProcess.Architecture;
+  const pack = platform === "darwin" ? `libnode-darwin-${arch}` : `libnode-linux-${arch}-gnu`;
   return path.resolve(
     path.dirname(yield* HostProcess.ExecutablePath),
-    "../lib/node_modules/@scriptc/libnode-linux-x64-gnu",
+    `../lib/node_modules/@scriptc/${pack}`,
   );
 });
+
+const libnodePackage = (platform: string, arch: string) =>
+  platform === "darwin" ? `libnode-darwin-${arch}` : `libnode-linux-${arch}-gnu`;
+const libnodeLibrary = (platform: string) =>
+  platform === "darwin" ? "libnode.137.dylib" : "libnode.so.137";
 
 const scriptcCliFlag = Flag.String("scriptc-cli").pipe(
   Flag.withFallbackConfig(Config.String("SCRIPTC_CLI")),
@@ -231,13 +239,7 @@ export const compileWorker = Effect.fn("scriptcIsland.compileWorker")(function* 
 });
 
 // Native externals embed in the island through literal entry requires.
-const EMBED_PACKAGES = [
-  "@ff-labs/fff-node",
-  "ffi-rs",
-  "koffi",
-  "@koromix/koffi-linux-x64",
-  "node-pty",
-];
+const EMBED_PACKAGES = ["@ff-labs/fff-node", "ffi-rs", "koffi", "node-pty"];
 // Larger feature packages ship beside the binary and are unpacked into the island on first use;
 // embedding them makes the compiler scan hundreds of megabytes it never lowers.
 const RUNTIME_PACKAGES = [
@@ -322,6 +324,8 @@ const build = Effect.fn("scriptcIsland.build")(function* (input: {
   // Children run in other directories, so caller-relative paths are fixed here once.
   const out = path.resolve(Option.getOrElse(input.output, () => path.join(distDir, "t3-island")));
   const node = yield* HostProcess.ExecutablePath;
+  const hostPlatform = yield* HostProcess.Platform;
+  const hostArch = yield* HostProcess.Architecture;
   const scriptcCli = path.resolve(input.scriptcCli);
   const scriptcLibnode = Option.isSome(input.scriptcLibnode)
     ? path.resolve(input.scriptcLibnode.value)
@@ -456,11 +460,11 @@ try {
   for (const [name, src] of embedded.dirs) {
     yield* copyPackage(src, path.join(stageDir, "node_modules", name));
   }
-  // This lane targets linux-x64; node-pty otherwise carries every prebuild and Windows PDBs.
+  // node-pty otherwise carries every prebuild and Windows PDBs.
   const nodePtyPrebuilds = path.join(stageDir, "node_modules", "node-pty", "prebuilds");
   if (yield* fs.exists(nodePtyPrebuilds)) {
     for (const entry of yield* fs.readDirectory(nodePtyPrebuilds)) {
-      if (entry !== "linux-x64") {
+      if (entry !== `${hostPlatform}-${hostArch}`) {
         yield* fs.remove(path.join(nodePtyPrebuilds, entry), { recursive: true, force: true });
       }
     }
@@ -475,17 +479,17 @@ try {
     yield* copyPackage(src, dest);
     yield* removeMatching(dest, (file) => file.endsWith(".map") || /\.d\.[cm]?ts$/.test(file));
   }
-  // Payload the linux-x64 runtime never loads.
+  // Payload this host runtime never loads.
   const onnxPlatforms = path.join(runtimeOut, "onnxruntime-node", "bin", "napi-v6");
   if (yield* fs.exists(onnxPlatforms)) {
     for (const platform of yield* fs.readDirectory(onnxPlatforms)) {
       const platformDir = path.join(onnxPlatforms, platform);
-      if (platform !== "linux") {
+      if (platform !== hostPlatform) {
         yield* fs.remove(platformDir, { recursive: true, force: true });
         continue;
       }
       for (const arch of yield* fs.readDirectory(platformDir)) {
-        if (arch !== "x64") {
+        if (arch !== hostArch) {
           yield* fs.remove(path.join(platformDir, arch), { recursive: true, force: true });
         }
       }
@@ -710,9 +714,9 @@ const seedCompileCache = Effect.fn("scriptcIsland.seedCompileCache")(function* (
   return yield* fail("compile-cache seed");
 });
 
-const REQUIRED_DIST = [
+const requiredDist = (platform: string) => [
   "t3-island",
-  "t3-island.libnode/libnode.so.137",
+  `t3-island.libnode/${libnodeLibrary(platform)}`,
   "claude-history-worker-native",
   ...Object.keys(NATIVE_WORKERS).map((name) => `${name}-worker-native`),
   "island-deps/undici/package.json",
@@ -729,9 +733,13 @@ const packageIsland = Effect.fn("scriptcIsland.package")(function* (input: {
   );
   // Archives are made in a private stage; the out dir only gains or replaces these three.
   const workDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-scriptc-package-" });
-  const platform = `${yield* HostProcess.Platform}-${yield* HostProcess.Architecture}`;
+  const hostPlatform = yield* HostProcess.Platform;
+  const hostArch = yield* HostProcess.Architecture;
+  const platform = `${hostPlatform}-${hostArch}`;
+  const libnodePack = libnodePackage(hostPlatform, hostArch);
+  const libnodeFile = libnodeLibrary(hostPlatform);
   const xzOptions = yield* Config.String("XZ_OPT").pipe(Config.withDefault("-6 -T0"));
-  for (const file of REQUIRED_DIST) {
+  for (const file of requiredDist(hostPlatform)) {
     if (!(yield* fs.exists(path.join(distDir, file)))) {
       return yield* fail("package input (run the build command first)", path.join(distDir, file));
     }
@@ -765,17 +773,22 @@ const packageIsland = Effect.fn("scriptcIsland.package")(function* (input: {
     ]) {
       yield* copy(path.join(distDir, relative), path.join(stage, relative));
     }
-    const lines = ["#!/bin/sh", 'HERE=$(cd "$(dirname "$0")" && pwd)'];
+    const lines = [
+      "#!/bin/sh",
+      'HERE=$(cd "$(dirname "$0")" && pwd)',
+      'export SCRIPTC_NODE_MAX_SEMI_SPACE_SIZE="${SCRIPTC_NODE_MAX_SEMI_SPACE_SIZE:-4}"',
+      'export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"',
+    ];
     if (hasPtySidecar) lines.push('export T3_PTY_ADAPTER="${T3_PTY_ADAPTER:-sidecar}"');
     if (slim) {
       lines.push(
         'if [ -z "${SCRIPTC_LIBNODE:-}" ]; then',
-        '  for candidate in "$HERE/scriptc-libnode-linux-x64-gnu" "$HOME/.local/share/scriptc/libnode-linux-x64-gnu"; do',
-        '    if [ -f "$candidate/libnode.so.137" ]; then SCRIPTC_LIBNODE=$candidate; break; fi',
+        `  for candidate in "$HERE/scriptc-${libnodePack}" "$HOME/.local/share/scriptc/${libnodePack}"; do`,
+        `    if [ -f "$candidate/${libnodeFile}" ]; then SCRIPTC_LIBNODE=$candidate; break; fi`,
         "  done",
         "fi",
         'if [ -z "${SCRIPTC_LIBNODE:-}" ]; then',
-        '  echo "t3: libnode pack not found; extract scriptc-libnode-linux-x64-gnu.tar.xz beside t3 or set SCRIPTC_LIBNODE" >&2',
+        `  echo "t3: libnode pack not found; extract scriptc-${libnodePack}.tar.xz beside t3 or set SCRIPTC_LIBNODE" >&2`,
         "  exit 1",
         "fi",
         "export SCRIPTC_LIBNODE",
@@ -789,11 +802,11 @@ const packageIsland = Effect.fn("scriptcIsland.package")(function* (input: {
   const archives = {
     [`t3code-scriptc-server-${platform}.tar.xz`]: yield* stageServer("full", false),
     [`t3code-scriptc-server-slim-${platform}.tar.xz`]: yield* stageServer("slim", true),
-    [`scriptc-libnode-${platform}-gnu.tar.xz`]: path.join(workDir, "libnode-stage"),
+    [`scriptc-${libnodePack}.tar.xz`]: path.join(workDir, "libnode-stage"),
   };
   yield* copy(
     path.join(distDir, "t3-island.libnode"),
-    path.join(workDir, "libnode-stage", "scriptc-libnode-linux-x64-gnu"),
+    path.join(workDir, "libnode-stage", `scriptc-${libnodePack}`),
   );
   yield* fs.makeDirectory(outDir, { recursive: true });
   for (const [file, stage] of Object.entries(archives)) {
