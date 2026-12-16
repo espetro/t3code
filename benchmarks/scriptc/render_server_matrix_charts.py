@@ -268,12 +268,13 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument("--basename", default="server-matrix")
     args = parser.parse_args()
     data = json.loads(args.input.read_text())
     validate_input(data)
     args.out_dir.mkdir(parents=True, exist_ok=True)
     for orientation in ("horizontal", "vertical"):
-        output = args.out_dir / f"server-matrix-{orientation}.svg"
+        output = args.out_dir / f"{args.basename}-{orientation}.svg"
         output.write_text(svg_document(data, orientation))
         print(f"wrote {output}")
     return 0

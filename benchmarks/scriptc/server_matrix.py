@@ -433,12 +433,16 @@ def summarize_measurements(measurements: list[dict[str, Any]]) -> dict[str, Any]
 
 
 def machine_metadata() -> dict[str, Any]:
+    in_container = Path("/.dockerenv").exists() or Path("/run/.containerenv").exists() or bool(os.environ.get("container"))
     return {
         "system": platform.system(),
         "release": platform.release(),
         "machine": platform.machine(),
         "python": platform.python_version(),
         "cpuCount": os.cpu_count(),
+        "container": in_container,
+        "display": os.environ.get("DISPLAY") or None,
+        "sessionType": os.environ.get("XDG_SESSION_TYPE") or None,
     }
 
 

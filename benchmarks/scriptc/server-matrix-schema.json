@@ -46,7 +46,10 @@
         "release": { "type": "string" },
         "machine": { "type": "string" },
         "python": { "type": "string" },
-        "cpuCount": { "type": ["integer", "null"] }
+        "cpuCount": { "type": ["integer", "null"] },
+        "container": { "type": "boolean" },
+        "display": { "type": ["string", "null"] },
+        "sessionType": { "type": ["string", "null"] }
       }
     },
     "run": {
