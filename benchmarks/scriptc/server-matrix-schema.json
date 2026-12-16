@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/espetro/t3code/benchmarks/scriptc/server-matrix-schema.json",
+  "title": "t3code scriptc server matrix result",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "generatedAt",
+    "startedAt",
+    "comparisonScope",
+    "repository",
+    "build",
+    "machine",
+    "run",
+    "variants"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "generatedAt": { "type": "string", "format": "date-time" },
+    "startedAt": { "type": "string", "format": "date-time" },
+    "comparisonScope": { "const": "within-platform-only" },
+    "benchmarkRevision": { "type": ["string", "null"] },
+    "repository": {
+      "type": "object",
+      "required": ["commit", "dirty"],
+      "properties": {
+        "path": { "type": "string" },
+        "commit": { "type": ["string", "null"] },
+        "dirty": { "type": ["boolean", "null"] }
+      }
+    },
+    "build": {
+      "type": "object",
+      "required": ["shape", "libnodeShape"],
+      "properties": {
+        "shape": { "type": "string" },
+        "libnodeShape": { "type": "string" }
+      }
+    },
+    "machine": {
+      "type": "object",
+      "required": ["system", "release", "machine", "cpuCount"],
+      "properties": {
+        "system": { "type": "string" },
+        "release": { "type": "string" },
+        "machine": { "type": "string" },
+        "python": { "type": "string" },
+        "cpuCount": { "type": ["integer", "null"] }
+      }
+    },
+    "run": {
+      "type": "object",
+      "required": ["runs", "order", "workers", "durationMs", "scenarios"],
+      "properties": {
+        "runs": { "type": "integer", "minimum": 1 },
+        "order": { "const": "interleaved-run-index-then-variant" },
+        "workers": { "type": "integer", "minimum": 1 },
+        "durationMs": { "type": "integer", "minimum": 1 },
+        "idleSeconds": { "type": "number" },
+        "settleSeconds": { "type": "number" },
+        "scenarios": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "variants": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["name", "artifact", "measurements", "summary"],
+        "properties": {
+          "name": { "type": "string" },
+          "artifact": {
+            "type": "object",
+            "required": ["sha256", "bytes", "executable", "executableSha256"],
+            "properties": {
+              "path": { "type": "string" },
+              "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "bytes": { "type": "integer", "minimum": 1 },
+              "executable": { "type": "string" },
+              "executableSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+            }
+          },
+          "measurements": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "runIndex",
+                "startupMs",
+                "memoryMetric",
+                "idleMemoryMb",
+                "beforeLoadMemoryMb",
+                "loadMemory",
+                "afterLoadMemoryMb",
+                "scenarios"
+              ],
+              "properties": {
+                "runIndex": { "type": "integer", "minimum": 0 },
+                "port": { "type": "integer" },
+                "startupMs": { "type": "number" },
+                "memoryMetric": { "type": "string" },
+                "idleMemoryMb": { "type": ["number", "null"] },
+                "beforeLoadMemoryMb": { "type": ["number", "null"] },
+                "loadMemory": {
+                  "type": "object",
+                  "properties": {
+                    "peakMb": { "type": ["number", "null"] },
+                    "p95Mb": { "type": ["number", "null"] },
+                    "sampleCount": { "type": "integer" },
+                    "sampleErrors": { "type": "integer" }
+                  }
+                },
+                "afterLoadMemoryMb": { "type": ["number", "null"] },
+                "scenarios": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["scenario", "requests", "errors", "p50", "p95", "mean"],
+                    "properties": {
+                      "scenario": { "type": "string" },
+                      "workers": { "type": "integer" },
+                      "durationMs": { "type": "integer" },
+                      "requests": { "type": "integer" },
+                      "errors": { "type": "integer" },
+                      "p50": { "type": "number" },
+                      "p95": { "type": "number" },
+                      "mean": { "type": "number" },
+                      "perWorker": { "type": "array", "items": { "type": "integer" } }
+                    }
+                  }
+                },
+                "logSha256": { "type": "string" }
+              }
+            }
+          },
+          "summary": { "type": "object" }
+        }
+      }
+    }
+  }
+}
