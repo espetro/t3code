@@ -391,6 +391,7 @@ def main() -> int:
             variants.append(variant)
             measurements[variant.name] = []
         started_at = utc_now()
+        benchmark_started = time.perf_counter()
         for run_index in range(args.runs):
             for variant in variants:
                 row = measure_desktop_run(variant, run_index, workdir, args.idle_seconds, args.settle_seconds)
@@ -411,7 +412,7 @@ def main() -> int:
             "runs": args.runs,
             "order": "interleaved-run-index-then-variant",
             "workers": 0,
-            "durationMs": 0,
+            "durationMs": round((time.perf_counter() - benchmark_started) * 1000, 1),
             "idleSeconds": args.idle_seconds,
             "settleSeconds": args.settle_seconds,
             "scenarios": [],
