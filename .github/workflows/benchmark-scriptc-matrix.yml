@@ -105,7 +105,7 @@ jobs:
 
   desktop-matrix:
     name: Desktop matrix (${{ inputs.runner }})
-    if: ${{ ((inputs.desktop_baseline_url != '' && inputs.desktop_candidate_url != '') || inputs.desktop_variants != '') && startsWith(inputs.runner, 'ubuntu-') }}
+    if: ${{ (inputs.desktop_baseline_url != '' && inputs.desktop_candidate_url != '') || inputs.desktop_variants != '' }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 90
     steps:
@@ -113,6 +113,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Install electrobun runtime dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb xz-utils zstd libwebkit2gtk-4.1-0 libayatana-appindicator3-1
@@ -155,7 +156,7 @@ jobs:
               output.append(f"{name}={target}")
           (artifact_dir / "variants.txt").write_text("\n".join(output) + "\n")
           PY
-          sha256sum "$RUNNER_TEMP/desktop-artifacts"/*.artifact
+          sha256sum "$RUNNER_TEMP/desktop-artifacts"/*.artifact 2>/dev/null || shasum -a 256 "$RUNNER_TEMP/desktop-artifacts"/*.artifact
 
       - name: Run interleaved desktop matrix
         shell: bash

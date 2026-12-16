@@ -72,16 +72,35 @@ def find_installer(root: Path) -> Path:
     return installer
 
 
+def macos_bundle_executable(app: Path) -> Path | None:
+    macos = app / "Contents" / "MacOS"
+    plist = app / "Contents" / "Info.plist"
+    if plist.is_file():
+        result = subprocess.run(
+            ["/usr/libexec/PlistBuddy", "-c", "Print :CFBundleExecutable", str(plist)],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode == 0:
+            candidate = macos / result.stdout.strip()
+            if candidate.is_file():
+                return candidate
+    if not macos.is_dir():
+        return None
+    executables = [path for path in macos.iterdir() if path.is_file()]
+    return executables[0] if executables else None
+
+
 def find_direct_launcher(root: Path) -> tuple[Path, str, str]:
     if platform.system() == "Darwin":
         apps = sorted(root.rglob("*.app"))
         for app in apps:
-            macos = app / "Contents" / "MacOS"
-            if not macos.is_dir():
+            executable = macos_bundle_executable(app)
+            if executable is None:
                 continue
-            executables = [path for path in macos.iterdir() if path.is_file()]
-            if executables:
-                return executables[0], "electron-macos-app", "electron"
+            if (app / "Contents" / "Resources" / "app.asar").exists():
+                return executable, "electron-macos-app", "electron"
+            return executable, "electrobun-macos-app", "electrobun-webkit"
         raise RuntimeError(f"no packaged .app launcher found under {root}")
 
     asar_matches = sorted(root.rglob("resources/app.asar"))
@@ -98,6 +117,37 @@ def find_direct_launcher(root: Path) -> tuple[Path, str, str]:
             candidates.sort(key=lambda path: ("t3" not in path.name.lower(), str(path)))
             return candidates[0], "electron-linux-archive", "electron"
     raise RuntimeError(f"no direct Electron desktop launcher found under {root}")
+
+
+def extract_macos_dmg(artifact: Path, target: Path) -> None:
+    mount = target.parent / f"{target.name}.dmg-mount"
+    mount.mkdir(parents=True, exist_ok=True)
+    target.mkdir(parents=True, exist_ok=True)
+    attached = False
+    try:
+        subprocess.run(
+            ["hdiutil", "attach", "-nobrowse", "-readonly", "-mountpoint", str(mount), str(artifact)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        attached = True
+        apps = sorted(mount.glob("*.app"))
+        if not apps:
+            raise RuntimeError(f"no .app found in {artifact}")
+        for app in apps:
+            shutil.copytree(app, target / app.name, symlinks=True)
+    finally:
+        if attached:
+            subprocess.run(["hdiutil", "detach", str(mount), "-quiet"], capture_output=True)
+        shutil.rmtree(mount, ignore_errors=True)
+
+
+def is_macos_dmg(artifact: Path) -> bool:
+    if platform.system() != "Darwin":
+        return artifact.suffix.lower() == ".dmg"
+    result = subprocess.run(["hdiutil", "imageinfo", str(artifact)], capture_output=True)
+    return result.returncode == 0
 
 
 def prepare_desktop_variant(spec: str, workdir: Path) -> DesktopVariant:
@@ -128,7 +178,12 @@ def prepare_desktop_variant(spec: str, workdir: Path) -> DesktopVariant:
             launch_args=["--no-sandbox", "--remote-debugging-port=0"],
         )
 
-    extract_archive(artifact, extracted)
+    if is_macos_dmg(artifact):
+        if platform.system() != "Darwin":
+            raise RuntimeError("macOS .dmg desktop artifacts require a Darwin runner")
+        extract_macos_dmg(artifact, extracted)
+    else:
+        extract_archive(artifact, extracted)
     try:
         installer = find_installer(extracted)
     except RuntimeError:
@@ -145,7 +200,7 @@ def prepare_desktop_variant(spec: str, workdir: Path) -> DesktopVariant:
             launcher_sha256=sha256_file(launcher),
             packaging=packaging,
             shell=shell,
-            launch_args=["--no-sandbox", "--remote-debugging-port=0"],
+            launch_args=["--no-sandbox", "--remote-debugging-port=0"] if shell == "electron" else [],
         )
     return DesktopVariant(
         name=name,
@@ -267,7 +322,7 @@ def measure_desktop_run(
 ) -> dict[str, Any]:
     if platform.system() not in {"Linux", "Darwin"}:
         raise RuntimeError(f"unsupported desktop benchmark platform: {platform.system()}")
-    if platform.system() == "Darwin" and variant.packaging != "electron-macos-app":
+    if platform.system() == "Darwin" and not variant.packaging.endswith("-macos-app"):
         raise RuntimeError(f"unsupported Darwin desktop packaging adapter: {variant.packaging}")
     run_home = workdir / "homes" / f"{variant.name}-{run_index}"
     shutil.rmtree(run_home, ignore_errors=True)
