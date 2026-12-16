@@ -75,9 +75,18 @@ jobs:
             --libnode-shape "${{ inputs.libnode_shape }}" \
             --benchmark-revision "${{ github.sha }}"
 
+      - name: Render benchmark charts
+        run: |
+          python3 benchmarks/scriptc/render_server_matrix_charts.py \
+            --input benchmark-results.json \
+            --out-dir benchmark-charts
+
       - name: Upload benchmark result
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: scriptc-server-matrix-${{ inputs.runner }}-${{ github.run_attempt }}
-          path: benchmark-results.json
+          path: |
+            benchmark-results.json
+            benchmark-charts/server-matrix-horizontal.svg
+            benchmark-charts/server-matrix-vertical.svg
           retention-days: 90
