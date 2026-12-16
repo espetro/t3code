@@ -98,7 +98,9 @@ jobs:
         run: |
           node apps/server/scripts/scriptc-island.ts build \
             --scriptc-cli "$SCRIPTC_CLI" \
-            --scriptc-libnode "$SCRIPTC_LIBNODE"
+            --scriptc-libnode "$SCRIPTC_LIBNODE" \
+            --optimization=release \
+            --worker-optimization=release
 
       - name: Package the scriptc island server
         run: node apps/server/scripts/scriptc-island.ts package
