@@ -100,7 +100,7 @@ def find_server_executable(root: Path) -> Path:
             matches.append(path)
     if not matches:
         raise RuntimeError(f"no t3/t3-island executable found under {root}")
-    matches.sort(key=lambda path: (len(path.relative_to(root).parts), path.name != "t3-island", str(path)))
+    matches.sort(key=lambda path: (len(path.relative_to(root).parts), path.name != "t3", str(path)))
     executable = matches[0]
     executable.chmod(executable.stat().st_mode | 0o111)
     return executable
