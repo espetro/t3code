@@ -1,1 +1,1 @@
-trigger scriptc v0.6.0-t3 release build
+trigger scriptc v0.6.0-t3 release build using macos-26-intel
