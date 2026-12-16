@@ -150,6 +150,33 @@ def linux_pss_mb(pids: list[int]) -> float | None:
     return round(total_kb / 1024, 1) if found else None
 
 
+def memory_amount_mb(value: float, unit: str) -> float:
+    scale = {"B": 1 / (1024 * 1024), "KB": 1 / 1024, "MB": 1, "GB": 1024, "TB": 1024 * 1024}
+    return value * scale[unit]
+
+
+def darwin_physical_footprint_mb(pids: list[int]) -> float | None:
+    total_mb = 0.0
+    found = False
+    pattern = re.compile(r"phys_footprint:\s*([0-9.]+)\s*([KMGT]?B)")
+    for pid in pids:
+        try:
+            result = subprocess.run(
+                ["footprint", "-p", str(pid)],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        match = pattern.search(result.stdout)
+        if match is None:
+            continue
+        total_mb += memory_amount_mb(float(match.group(1)), match.group(2))
+        found = True
+    return round(total_mb, 1) if found else None
+
+
 def ps_rss_mb(pids: list[int]) -> float | None:
     if not pids:
         return None
@@ -174,6 +201,9 @@ def memory_mb(root_pid: int) -> tuple[float | None, str]:
     if platform.system() == "Linux":
         return linux_pss_mb(pids), "linux-pss-tree-mb"
     if platform.system() == "Darwin":
+        footprint_mb = darwin_physical_footprint_mb(pids)
+        if footprint_mb is not None:
+            return footprint_mb, "darwin-physical-footprint-tree-mb"
         return ps_rss_mb(pids), "darwin-rss-tree-mb"
     return ps_rss_mb(pids), "rss-tree-mb"
 
